@@ -1,0 +1,154 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/ast"
+
+import {
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
+}
+
+// Values
+pub fn dump(String, @parser.Parsed) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct AndOr(@syntax.Node)
+pub fn AndOr::commands(Self) -> Array[Command]
+pub fn AndOr::operators(Self) -> Array[@syntax.Token]
+
+pub(all) struct ArithmeticCommand(@syntax.Node)
+pub fn ArithmeticCommand::expression(Self) -> (Int32, Int32)
+pub fn ArithmeticCommand::redirects(Self) -> Array[Redirect]
+
+pub(all) struct ArithmeticFor(@syntax.Node)
+pub fn ArithmeticFor::body(Self) -> List
+pub fn ArithmeticFor::expressions(Self) -> Array[(Int32, Int32)]
+pub fn ArithmeticFor::redirects(Self) -> Array[Redirect]
+
+pub(all) struct Assignment(@syntax.Node)
+pub fn Assignment::elements(Self) -> Array[@syntax.Node]?
+pub fn Assignment::name(Self) -> @syntax.Token?
+pub fn Assignment::operator(Self) -> @syntax.Token?
+pub fn Assignment::subscript(Self) -> @syntax.Node?
+pub fn Assignment::value(Self) -> Word?
+
+pub(all) struct Block(@syntax.Node)
+pub fn Block::body(Self) -> List
+pub fn Block::redirects(Self) -> Array[Redirect]
+
+pub(all) struct CaseClause(@syntax.Node)
+pub fn CaseClause::items(Self) -> Array[CaseItem]
+pub fn CaseClause::redirects(Self) -> Array[Redirect]
+pub fn CaseClause::subject(Self) -> Word?
+
+pub(all) struct CaseItem(@syntax.Node)
+pub fn CaseItem::body(Self) -> List
+pub fn CaseItem::patterns(Self) -> Array[Word]
+pub fn CaseItem::terminator(Self) -> @syntax.Token?
+
+pub(all) enum Command {
+  Simple(SimpleCommand)
+  AndOr(AndOr)
+  Pipeline(Pipeline)
+  Subshell(Block)
+  BraceGroup(Block)
+  If(IfClause)
+  While(Loop)
+  Until(Loop)
+  For(ForClause)
+  Select(ForClause)
+  ArithmeticFor(ArithmeticFor)
+  Case(CaseClause)
+  Function(FunctionDefinition)
+  Coproc(Coproc)
+  Arithmetic(ArithmeticCommand)
+  Conditional(ConditionalCommand)
+}
+pub fn Command::from_node(@syntax.Node) -> Self?
+
+pub(all) struct ConditionalCommand(@syntax.Node)
+pub fn ConditionalCommand::expression(Self) -> @syntax.Node?
+pub fn ConditionalCommand::redirects(Self) -> Array[Redirect]
+
+pub(all) struct Coproc(@syntax.Node)
+pub fn Coproc::command(Self) -> Command?
+pub fn Coproc::name(Self) -> @syntax.Token?
+
+pub(all) struct ForClause(@syntax.Node)
+pub fn ForClause::body(Self) -> List
+pub fn ForClause::name(Self) -> Word?
+pub fn ForClause::redirects(Self) -> Array[Redirect]
+pub fn ForClause::words(Self) -> Array[Word]?
+
+pub(all) struct FunctionDefinition(@syntax.Node)
+pub fn FunctionDefinition::body(Self) -> Command?
+pub fn FunctionDefinition::name(Self) -> Word?
+
+pub(all) struct IfClause(@syntax.Node)
+pub fn IfClause::branches(Self) -> Array[(List, List)]
+pub fn IfClause::else_body(Self) -> List?
+pub fn IfClause::redirects(Self) -> Array[Redirect]
+
+pub(all) struct List(@syntax.Node)
+pub fn List::statements(Self) -> Array[Statement]
+
+pub(all) struct Loop(@syntax.Node)
+pub fn Loop::body(Self) -> List
+pub fn Loop::condition(Self) -> List
+pub fn Loop::redirects(Self) -> Array[Redirect]
+
+pub(all) struct ParameterExpansion(@syntax.Node)
+pub fn ParameterExpansion::name(Self) -> @syntax.Token?
+pub fn ParameterExpansion::operator(Self) -> @syntax.Token?
+pub fn ParameterExpansion::prefix(Self) -> @syntax.Token?
+pub fn ParameterExpansion::subscript(Self) -> @syntax.Node?
+pub fn ParameterExpansion::word(Self) -> Word?
+
+pub(all) struct Pipeline(@syntax.Node)
+pub fn Pipeline::commands(Self) -> Array[Command]
+pub fn Pipeline::operators(Self) -> Array[@syntax.Token]
+pub fn Pipeline::prefixes(Self) -> Array[@syntax.Token]
+
+pub(all) struct Redirect(@syntax.Node)
+pub fn Redirect::descriptor(Self) -> @syntax.Token?
+pub fn Redirect::operator(Self) -> @syntax.Token?
+pub fn Redirect::target(Self) -> Word?
+
+pub(all) struct SimpleCommand(@syntax.Node)
+pub fn SimpleCommand::arguments(Self) -> Array[@syntax.Node]
+pub fn SimpleCommand::assignments(Self) -> Array[Assignment]
+pub fn SimpleCommand::name(Self) -> Word?
+pub fn SimpleCommand::redirects(Self) -> Array[Redirect]
+
+pub(all) struct Statement {
+  command : Command
+  background : Bool
+}
+
+pub(all) struct Substitution(@syntax.Node)
+pub fn Substitution::body(Self) -> List
+
+pub(all) struct Word(@syntax.Node)
+pub fn Word::literal(Self, String) -> StringView?
+pub fn Word::parts(Self) -> Array[WordPart]
+
+pub(all) enum WordPart {
+  Literal(@syntax.Token)
+  Escape(@syntax.Token)
+  SingleQuoted(@syntax.Token)
+  AnsiQuoted(@syntax.Token)
+  DoubleQuoted(Word)
+  Variable(@syntax.Token)
+  Parameter(ParameterExpansion)
+  Command(Substitution)
+  Backtick(Substitution)
+  BraceCommand(Substitution)
+  Arithmetic(@syntax.Node)
+  Process(Substitution)
+  ExtendedGlob(@syntax.Node)
+  Bracket(@syntax.Node)
+}
+
+// Type aliases
+
+// Traits

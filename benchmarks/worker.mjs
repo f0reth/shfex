@@ -17,10 +17,15 @@ const percentile = (sorted, p) => sorted[Math.max(0, Math.ceil(sorted.length * p
 async function loadWorkload(backend, workload) {
   // 計測ループ自体のコスト。
   if (workload === "baseline") return (source) => source;
-  if (workload !== "engine.format") return (await loadBench(backend))[workload];
+  if (!workload.startsWith("engine.")) {
+    const core = await loadBench(backend);
+    return workload === "parse" ? (source) => core.parse(source, false) : core[workload];
+  }
   const { createEngine } = await import("../packages/shfex/dist/node.js");
   const engine = await createEngine({ backend });
-  return (source) => engine.format(source).output;
+  return workload === "engine.lint"
+    ? (source) => engine.lint(source).diagnostics.length
+    : (source) => engine.format(source).output;
 }
 
 async function warm(backend, workload, fixture) {

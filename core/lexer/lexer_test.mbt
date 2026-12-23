@@ -1,94 +1,103 @@
 ///|
-fn lex(source : String) -> Array[(@lexer.TokenKind, String)] {
-  @lexer.tokenize(source).map(token => {
-    (token.kind, source[token.start:token.end].to_owned())
-  })
+/// `mode` だけで最後まで読んだトークン。
+fn lex(
+  source : String,
+  mode : @lexer.Mode,
+  dialect~ : @syntax.Dialect = Bash,
+) -> Array[(@syntax.TokenKind, String)] {
+  let lexer : @lexer.Lexer = { text: source, limit: source.length(), dialect, }
+  let tokens = []
+  let mut offset = 0
+  while lexer.next(offset, mode) is token && !(token.kind is Eof) {
+    tokens.push((token.kind, source[token.start:token.end].to_owned()))
+    offset = token.end
+  }
+  tokens
 }
 
 ///|
-test "words, blanks and quotes" {
-  assert_eq(lex("a=b'c d' \t\"$x \\\" y\"z"), [
-    (Word, "a=b"),
-    (SingleQuoted, "'c d'"),
-    (Blank, " \t"),
-    (DoubleQuoted, "\"$x \\\" y\""),
-    (Word, "z"),
-  ])
-}
-
-///|
-test "escapes" {
-  assert_eq(lex("a\\ b\\;c"), [(Word, "a\\ b\\;c")])
-  assert_eq(lex("a\\\nb \\\r\n"), [
-    (Word, "a"),
-    (LineContinuation, "\\\n"),
-    (Word, "b"),
+test "the mode decides how the same text is split" {
+  let source = "a |b}"
+  assert_eq(lex(source, Word), [
+    (Literal, "a"),
     (Blank, " "),
-    (LineContinuation, "\\\r\n"),
+    (Pipe, "|"),
+    (Literal, "b}"),
   ])
-}
-
-///|
-test "newlines" {
-  assert_eq(lex("a\nb\r\nc\rd"), [
-    (Word, "a"),
-    (Newline, "\n"),
-    (Word, "b"),
-    (Newline, "\r\n"),
-    (Word, "c\rd"),
+  assert_eq(lex(source, DoubleQuote), [(Literal, "a |b}")])
+  assert_eq(lex(source, Parameter), [(Literal, "a |b"), (RBrace, "}")])
+  assert_eq(lex(source, Regex), [(Literal, "a"), (Blank, " "), (Literal, "|b}")])
+  assert_eq(lex(source, Group), [(Literal, "a |b}")])
+  assert_eq(lex("a[1];'b'", Arithmetic), [
+    (Literal, "a"),
+    (LBracket, "["),
+    (Literal, "1"),
+    (RBracket, "]"),
+    (Semi, ";"),
+    (SingleQuoted, "'b'"),
   ])
+  assert_eq(lex("'\"\\\"\\a", Heredoc), [(Literal, "'\"\\\"\\a")])
+  assert_eq(lex("a'}", QuotedParameter), [(Literal, "a'"), (RBrace, "}")])
 }
 
 ///|
 test "comments start only at a word boundary" {
-  assert_eq(lex("#!/bin/sh\r\na#b \"c\"#d $# ;#e"), [
-    (Comment, "#!/bin/sh"),
+  assert_eq(lex("#a\r\n#b", Word), [
+    (Comment, "#a"),
     (Newline, "\r\n"),
-    (Word, "a#b"),
-    (Blank, " "),
-    (DoubleQuoted, "\"c\""),
-    (Word, "#d"),
-    (Blank, " "),
-    (Word, "$#"),
-    (Blank, " "),
-    (Operator, ";"),
-    (Comment, "#e"),
+    (Comment, "#b"),
   ])
-  assert_eq(lex("a\\\n#b"), [
-    (Word, "a"),
-    (LineContinuation, "\\\n"),
-    (Word, "#b"),
-  ])
+  assert_eq(lex("a#b", Word), [(Literal, "a#b")])
+  assert_eq(lex("#b", WordPart), [(Literal, "#b")])
+}
+
+///|
+test "file descriptors must touch the operator" {
+  assert_eq(lex("2>", Word), [(IoNumber, "2"), (Great, ">")])
+  assert_eq(lex("2 >", Word), [(Literal, "2"), (Blank, " "), (Great, ">")])
+  assert_eq(lex("{fd}<", Word), [(IoVariable, "{fd}"), (Less, "<")])
+  assert_eq(lex("{fd}<", Word, dialect=Posix), [(Literal, "{fd}"), (Less, "<")])
+  assert_eq(lex("2<(", Word), [(Literal, "2"), (ProcessOpen, "<(")])
 }
 
 ///|
 test "longest operator wins" {
-  let operators = [
-    "&", "&&", "&>", "&>>", "|", "||", "|&", ";", ";;", ";&", ";;&", "<", "<<", "<<-",
-    "<<<", "<&", "<>", ">", ">>", ">&", ">|", "(", ")",
+  let operators : Array[(@syntax.TokenKind, String)] = [
+    (And, "&"),
+    (AndAnd, "&&"),
+    (AndGreat, "&>"),
+    (AndDGreat, "&>>"),
+    (Pipe, "|"),
+    (PipePipe, "||"),
+    (PipeAnd, "|&"),
+    (Semi, ";"),
+    (SemiSemi, ";;"),
+    (SemiAnd, ";&"),
+    (SemiSemiAnd, ";;&"),
+    (Less, "<"),
+    (DLess, "<<"),
+    (DLessDash, "<<-"),
+    (TLess, "<<<"),
+    (LessAnd, "<&"),
+    (LessGreat, "<>"),
+    (Great, ">"),
+    (DGreat, ">>"),
+    (GreatAnd, ">&"),
+    (GreatPipe, ">|"),
+    (LParen, "("),
+    (RParen, ")"),
   ]
   for operator in operators {
-    assert_eq(lex("a\{operator}b"), [
-      (Word, "a"),
-      (Operator, operator),
-      (Word, "b"),
+    assert_eq(lex("a\{operator.1}b", Word), [
+      (Literal, "a"),
+      operator,
+      (Literal, "b"),
     ])
   }
+  assert_eq(lex("&>>", Word, dialect=Posix), [(And, "&"), (DGreat, ">>")])
 }
 
 ///|
-test "tokens cover the whole source" {
-  let sources = [
-    "", "'open", "\"open\\", "\\", "echo 'é😀' # 日本語\n", "\r", "a\r\r\n",
-    "\"$(cmd \"$x\")\"", "cat <<EOF\nit's\nEOF\n",
-  ]
-  for source in sources {
-    let mut end = 0
-    for token in @lexer.tokenize(source) {
-      assert_eq(token.start, end)
-      assert_true(token.end > token.start)
-      end = token.end
-    }
-    assert_eq(end, source.length())
-  }
+test "surrogate pairs are not split" {
+  assert_eq(lex("\\😀é", Word), [(Escape, "\\😀"), (Literal, "é")])
 }

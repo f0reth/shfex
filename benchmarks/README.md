@@ -29,12 +29,13 @@ npm run --silent bench > benchmarks/results/<日付>-<名前>.md   # 約 1 分
 
 | 名前 | 内容 |
 | --- | --- |
-| tokenize | 小規模 Lexer |
+| parse | 構文解析だけ。FFI の戻り値は構文エラーの数 |
+| engine.lint | 公開 API の呼び出し。構文解析、ルール、JSON のコストを含む |
 | baseline | 入力をそのまま返す JS の関数。計測ループ自体のコストを示す |
 | identity | FFI の往復だけ。baseline との差が FFI のコストにあたる |
 | scan | コードユニットの逐次読み取り |
 | build | 1 文字ずつの文字列の構築 |
 | stringify | JSON 文字列へのシリアライズ |
-| engine.format | 公開 API の呼び出し。Phase 1 では入力をそのまま返すため、FFI と JSON のコストを示す |
+| engine.format | 公開 API の呼び出し。整形は未実装のため、構文解析、FFI、JSON のコストを示す |
 
 入力は `fixtures/` の自作スクリプトの行を繰り返して作る。

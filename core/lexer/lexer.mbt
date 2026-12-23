@@ -1,177 +1,490 @@
 ///|
-/// 小規模なロスレス Lexer。バックエンドの性能比較に使う。
+/// Parser が字句モードを指定して 1 トークンずつ取得する Lexer。
 ///
-/// 字句モードを持たないため、`"$(cmd "$x")"` のような入れ子や heredoc は区別しない。
-/// Phase 2 で Parser が字句モードを制御する Lexer に置き換える。
+/// 状態を持たず、同じ位置でも字句モードによって区切りが変わる。モードの入れ子は
+/// Parser の再帰呼び出しが管理する。
 
 ///|
 #derive(Eq, Debug)
-pub(all) enum TokenKind {
-  /// 空白とタブの連続。
-  Blank
-  /// LF または CRLF。
-  Newline
-  /// `\` と改行による行継続。
-  LineContinuation
-  Comment
-  /// 引用符のない文字の連続。`a"b"c` は 3 つのトークンになる。
+pub(all) enum Mode {
+  /// コマンドの先頭。`!(` は否定とサブシェルとして読む。
+  Command
+  /// 引数、リダイレクト先、`case` のパターンなど、単語が始まりうる位置。
   Word
-  /// 閉じ引用符がなければソースの末尾まで。
-  SingleQuoted
-  DoubleQuoted
-  Operator
+  /// 単語の途中。`#` はコメントにならず、数字は IoNumber にならない。
+  WordPart
+  /// `[[ ... ]]` の単語と演算子。
+  Conditional
+  /// `=~` の右辺。`|` は単語の一部。
+  Regex
+  /// `=~` の右辺や extglob の括弧の内側。空白や演算子も単語の一部。
+  Group
+  DoubleQuote
+  /// `${...}` の演算子より後ろ。
+  Parameter
+  /// 二重引用符内の `${...}` で、`'` が引用符にならない場合。
+  QuotedParameter
+  /// `$((...))`、`((...))`、`$[...]`、添字。
+  Arithmetic
+  Heredoc
 }
 
 ///|
-/// 位置は UTF-16 コードユニット単位で、`end` は範囲に含まない。
-#derive(Eq, Debug)
-pub(all) struct Token {
-  kind : TokenKind
-  start : Int32
-  end : Int32
+/// `text` の `limit` より前だけを読む。
+pub(all) struct Lexer {
+  text : String
+  limit : Int32
+  dialect : @syntax.Dialect
 }
 
 ///|
-/// `offset` のコードユニット。ソースの終端では -1。
-fn peek(source : String, offset : Int32) -> Int32 {
-  if offset < source.length() {
-    source.code_unit_at(offset).to_int()
+/// `offset` のコードユニット。範囲の終端では -1。
+pub fn Lexer::char(self : Lexer, offset : Int32) -> Int32 {
+  if offset < self.limit {
+    self.text.code_unit_at(offset).to_int()
   } else {
     -1
   }
 }
 
 ///|
-/// `offset` にある改行の長さ。改行でなければ 0。単独の CR は改行とみなさない。
-fn newline_length(source : String, offset : Int32) -> Int32 {
-  match peek(source, offset) {
+/// `offset` にある改行の長さ。改行でなければ 0。
+pub fn Lexer::newline_length(self : Lexer, offset : Int32) -> Int32 {
+  match self.char(offset) {
     '\n' => 1
-    '\r' if peek(source, offset + 1) == '\n' => 2
+    '\r' if self.char(offset + 1) == '\n' => 2
     _ => 0
   }
 }
 
 ///|
-/// `offset` にある最長の演算子の長さ。演算子でなければ 0。
-fn operator_length(source : String, offset : Int32) -> Int32 {
-  let second = peek(source, offset + 1)
-  let third = peek(source, offset + 2)
-  match (peek(source, offset), second, third) {
-    (';', ';', '&') | ('<', '<', '-' | '<') | ('&', '>', '>') => 3
-    ('&', '&' | '>', _)
-    | ('|', '|' | '&', _)
-    | (';', ';' | '&', _)
-    | ('<', '<' | '&' | '>', _)
-    | ('>', '>' | '&' | '|', _) => 2
-    ('&' | '|' | ';' | '<' | '>' | '(' | ')', _, _) => 1
-    _ => 0
-  }
-}
-
-///|
-fn blank_end(source : String, start : Int32) -> Int32 {
-  let mut offset = start
-  while peek(source, offset) is (' ' | '\t') {
-    offset += 1
-  }
-  offset
-}
-
-///|
-fn comment_end(source : String, start : Int32) -> Int32 {
-  let mut offset = start
-  while offset < source.length() && newline_length(source, offset) == 0 {
-    offset += 1
-  }
-  offset
-}
-
-///|
-fn single_quoted_end(source : String, start : Int32) -> Int32 {
-  let mut offset = start + 1
-  while offset < source.length() {
-    if peek(source, offset) == '\'' {
-      return offset + 1
-    }
-    offset += 1
-  }
-  offset
-}
-
-///|
-fn double_quoted_end(source : String, start : Int32) -> Int32 {
-  let mut offset = start + 1
-  while offset < source.length() {
-    match peek(source, offset) {
-      '"' => return offset + 1
-      '\\' if offset + 1 < source.length() => offset += 2
-      _ => offset += 1
+pub fn Lexer::next(self : Lexer, offset : Int32, mode : Mode) -> @syntax.Token {
+  let (kind, end) = if offset >= self.limit {
+    (@syntax.Eof, offset)
+  } else {
+    match mode {
+      Command | Word | WordPart | Conditional => self.unquoted(offset, mode)
+      Regex | Group => self.pattern(offset, mode)
+      DoubleQuote | Heredoc => self.quoted(offset, mode)
+      Parameter | QuotedParameter => self.parameter(offset, mode)
+      Arithmetic => self.arithmetic(offset)
     }
   }
-  offset
+  { kind, start: offset, end, }
 }
 
 ///|
-fn word_end(source : String, start : Int32) -> Int32 {
-  let mut offset = start
-  while offset < source.length() {
-    match peek(source, offset) {
-      ' ' | '\t' | '\'' | '"' => break
-      '\\' =>
-        if newline_length(source, offset + 1) > 0 {
-          break
-        } else if offset + 1 < source.length() {
-          offset += 2
-        } else {
-          offset += 1
-        }
-      _ =>
-        if newline_length(source, offset) > 0 ||
-          operator_length(source, offset) > 0 {
-          break
-        } else {
-          offset += 1
-        }
+fn is_name_start(char : Int32) -> Bool {
+  char is ('a'..<='z' | 'A'..<='Z' | '_')
+}
+
+///|
+fn is_digit(char : Int32) -> Bool {
+  char is ('0'..<='9')
+}
+
+///|
+/// `offset` から始まる変数名の終わり。変数名がなければ `offset`。
+pub fn Lexer::name_end(self : Lexer, offset : Int32) -> Int32 {
+  if !is_name_start(self.char(offset)) {
+    return offset
+  }
+  let mut end = offset + 1
+  while is_name_start(self.char(end)) || is_digit(self.char(end)) {
+    end += 1
+  }
+  end
+}
+
+///|
+fn Lexer::digits_end(self : Lexer, offset : Int32) -> Int32 {
+  let mut end = offset
+  while is_digit(self.char(end)) {
+    end += 1
+  }
+  end
+}
+
+///|
+/// `${` の内側のパラメータ名の終わり。なければ `offset`。
+pub fn Lexer::parameter_name_end(self : Lexer, offset : Int32) -> Int32 {
+  match self.char(offset) {
+    '@' | '*' | '#' | '?' | '-' | '$' | '!' => offset + 1
+    char if is_digit(char) => self.digits_end(offset)
+    _ => self.name_end(offset)
+  }
+}
+
+///|
+/// `${name` に続く演算子の終わり。なければ `offset`。
+pub fn Lexer::parameter_operator_end(self : Lexer, offset : Int32) -> Int32 {
+  let second = self.char(offset + 1)
+  match (self.char(offset), second) {
+    (':', '-' | '=' | '?' | '+')
+    | ('%', '%')
+    | ('#', '#')
+    | ('/', '/' | '#' | '%')
+    | ('^', '^')
+    | (',', ',') => offset + 2
+    (':' | '-' | '=' | '?' | '+' | '%' | '#' | '/' | '^' | ',' | '@' | '*', _) =>
+      offset + 1
+    _ => offset
+  }
+}
+
+///|
+/// `\` に続く 1 文字を含む範囲の終わり。サロゲートペアは分割しない。
+fn Lexer::escape_end(self : Lexer, offset : Int32) -> Int32 {
+  if offset + 1 >= self.limit {
+    return offset + 1
+  }
+  let is_pair = self.char(offset + 1) is (0xD800..<=0xDBFF) &&
+    self.char(offset + 2) is (0xDC00..<=0xDFFF)
+  if is_pair {
+    offset + 3
+  } else {
+    offset + 2
+  }
+}
+
+///|
+fn Lexer::escape(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
+  let newline = self.newline_length(offset + 1)
+  if newline > 0 {
+    (LineContinuation, offset + 1 + newline)
+  } else if offset + 1 >= self.limit {
+    // 終端の `\` は文字として扱われる。
+    (Literal, offset + 1)
+  } else {
+    (Escape, self.escape_end(offset))
+  }
+}
+
+///|
+fn Lexer::blank(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
+  let mut end = offset
+  while self.char(end) is (' ' | '\t') {
+    end += 1
+  }
+  (Blank, end)
+}
+
+///|
+fn Lexer::comment(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
+  let mut end = offset
+  while end < self.limit && self.newline_length(end) == 0 {
+    end += 1
+  }
+  (Comment, end)
+}
+
+///|
+fn Lexer::single_quoted(
+  self : Lexer,
+  offset : Int32,
+) -> (@syntax.TokenKind, Int32) {
+  for i in (offset + 1)..<self.limit {
+    if self.char(i) == '\'' {
+      return (SingleQuoted, i + 1)
     }
   }
-  offset
+  (Unterminated, self.limit)
 }
 
 ///|
-/// ソース全体をトークンに分割する。全トークンの範囲をつなぐと元のソースと一致する。
-pub fn tokenize(source : String) -> Array[Token] {
-  let tokens = []
-  let mut offset = 0
-  // `#` は単語の途中ではコメントにならない。
-  let mut in_word = false
-  while offset < source.length() {
-    let start = offset
-    let (kind, end) = match peek(source, start) {
-      ' ' | '\t' => (Blank, blank_end(source, start))
-      '\'' => (SingleQuoted, single_quoted_end(source, start))
-      '"' => (DoubleQuoted, double_quoted_end(source, start))
-      '#' if !in_word => (Comment, comment_end(source, start))
-      '\\' if newline_length(source, start + 1) > 0 =>
-        (LineContinuation, start + 1 + newline_length(source, start + 1))
-      _ => {
-        let newline = newline_length(source, start)
-        let operator = operator_length(source, start)
-        if newline > 0 {
-          (Newline, start + newline)
-        } else if operator > 0 {
-          (Operator, start + operator)
-        } else {
-          (Word, word_end(source, start))
-        }
+fn Lexer::ansi_quoted(
+  self : Lexer,
+  offset : Int32,
+) -> (@syntax.TokenKind, Int32) {
+  let mut end = offset + 2
+  while end < self.limit {
+    match self.char(end) {
+      '\'' => return (AnsiQuoted, end + 1)
+      '\\' => end = self.escape_end(end)
+      _ => end += 1
+    }
+  }
+  (Unterminated, self.limit)
+}
+
+///|
+/// どのモードでも展開になる `$` と `` ` ``。展開でなければ None。
+fn Lexer::expansion(
+  self : Lexer,
+  offset : Int32,
+) -> (@syntax.TokenKind, Int32)? {
+  if self.char(offset) == '`' {
+    return Some((Backtick, offset + 1))
+  }
+  let next = self.char(offset + 1)
+  match next {
+    '(' =>
+      if self.char(offset + 2) == '(' {
+        Some((ArithmeticOpen, offset + 3))
+      } else {
+        Some((CommandOpen, offset + 2))
       }
-    }
-    in_word = match kind {
-      Word | SingleQuoted | DoubleQuoted => true
-      LineContinuation => in_word
-      Blank | Newline | Comment | Operator => false
-    }
-    tokens.push({ kind, start, end, })
-    offset = end
+    '{' =>
+      match self.char(offset + 2) {
+        ' ' | '\t' | '\r' | '\n' | '|' => Some((BraceCommandOpen, offset + 2))
+        _ => Some((ParameterOpen, offset + 2))
+      }
+    '[' if self.dialect is Bash => Some((LegacyArithmeticOpen, offset + 2))
+    '@' | '*' | '#' | '?' | '-' | '$' | '!' | '0'..<='9' =>
+      Some((Variable, offset + 2))
+    _ if is_name_start(next) => Some((Variable, self.name_end(offset + 1)))
+    _ => None
   }
-  tokens
+}
+
+///|
+/// 引用符のない位置での `$`。`$'...'` と `$"..."` は引用符のない位置だけで有効。
+fn Lexer::dollar(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
+  match self.char(offset + 1) {
+    '\'' => self.ansi_quoted(offset)
+    '"' if self.dialect is Bash => (LocaleQuote, offset + 2)
+    _ => self.expansion(offset).unwrap_or((Literal, offset + 1))
+  }
+}
+
+///|
+/// `offset` にある最長の演算子。
+fn Lexer::operator(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
+  let second = self.char(offset + 1)
+  let third = self.char(offset + 2)
+  let (kind, length) : (@syntax.TokenKind, Int32) = match
+    (self.char(offset), second, third) {
+    (';', ';', '&') => (SemiSemiAnd, 3)
+    (';', ';', _) => (SemiSemi, 2)
+    (';', '&', _) => (SemiAnd, 2)
+    (';', _, _) => (Semi, 1)
+    ('&', '&', _) => (AndAnd, 2)
+    // POSIX sh では `echo &>f` は「`echo &` と `>f`」になる。
+    ('&', '>', '>') if self.dialect is Bash => (AndDGreat, 3)
+    ('&', '>', _) if self.dialect is Bash => (AndGreat, 2)
+    ('&', _, _) => (And, 1)
+    ('|', '|', _) => (PipePipe, 2)
+    ('|', '&', _) => (PipeAnd, 2)
+    ('|', _, _) => (Pipe, 1)
+    ('<', '<', '-') => (DLessDash, 3)
+    ('<', '<', '<') => (TLess, 3)
+    ('<', '<', _) => (DLess, 2)
+    ('<', '&', _) => (LessAnd, 2)
+    ('<', '>', _) => (LessGreat, 2)
+    ('<', _, _) => (Less, 1)
+    ('>', '>', _) => (DGreat, 2)
+    ('>', '&', _) => (GreatAnd, 2)
+    ('>', '|', _) => (GreatPipe, 2)
+    ('>', _, _) => (Great, 1)
+    ('(', _, _) => (LParen, 1)
+    _ => (RParen, 1)
+  }
+  (kind, offset + length)
+}
+
+///|
+/// extglob の開始。コマンドの先頭では、`f+()` のような関数名と区別するため、
+/// 直後が `)` なら含めない。
+fn Lexer::is_extglob(self : Lexer, offset : Int32, mode : Mode) -> Bool {
+  self.char(offset + 1) == '(' &&
+  !(mode is Command && self.char(offset + 2) == ')')
+}
+
+///|
+/// リダイレクトの直前にあるファイル記述子。
+fn Lexer::io_prefix(
+  self : Lexer,
+  offset : Int32,
+) -> (@syntax.TokenKind, Int32)? {
+  let (kind, end) : (@syntax.TokenKind, Int32) = if self.char(offset) == '{' {
+    let name = self.name_end(offset + 1)
+    guard self.dialect is Bash && name > offset + 1 && self.char(name) == '}' else {
+      return None
+    }
+    (IoVariable, name + 1)
+  } else {
+    (IoNumber, self.digits_end(offset))
+  }
+  // `2<(cmd)` はプロセス置換を含む単語。
+  guard self.char(end) is ('<' | '>') && self.char(end + 1) != '(' else {
+    return None
+  }
+  Some((kind, end))
+}
+
+///|
+fn Lexer::unquoted(
+  self : Lexer,
+  offset : Int32,
+  mode : Mode,
+) -> (@syntax.TokenKind, Int32) {
+  match self.char(offset) {
+    ' ' | '\t' => return self.blank(offset)
+    '\n' => return (Newline, offset + 1)
+    '\r' if self.char(offset + 1) == '\n' => return (Newline, offset + 2)
+    '\'' => return self.single_quoted(offset)
+    '"' => return (DoubleQuote, offset + 1)
+    '\\' => return self.escape(offset)
+    '$' => return self.dollar(offset)
+    '`' => return (Backtick, offset + 1)
+    '<' | '>' if self.char(offset + 1) == '(' =>
+      return (ProcessOpen, offset + 2)
+    '<' | '>' | ';' | '&' | '|' | '(' | ')' => return self.operator(offset)
+    '#' if !(mode is WordPart) => return self.comment(offset)
+    '0'..<='9' | '{' if mode is (Command | Word) =>
+      if self.io_prefix(offset) is Some(token) {
+        return token
+      }
+    // `!()` は、`[[ ]]` では空の extglob としてだけ有効。
+    '!' if self.char(offset + 1) == '(' &&
+      (mode is Command || (mode is Conditional && self.char(offset + 2) != ')')) =>
+      return (Literal, offset + 1)
+    '?' | '*' | '+' | '@' | '!' if self.is_extglob(offset, mode) =>
+      return (ExtglobOpen, offset + 2)
+    _ => ()
+  }
+  let mut end = offset + 1
+  while end < self.limit {
+    match self.char(end) {
+      ' '
+      | '\t'
+      | '\n'
+      | '\''
+      | '"'
+      | '\\'
+      | '$'
+      | '`'
+      | '<'
+      | '>'
+      | ';'
+      | '&'
+      | '|'
+      | '('
+      | ')' => break
+      '\r' if self.char(end + 1) == '\n' => break
+      '?' | '*' | '+' | '@' | '!' if self.is_extglob(end, mode) => break
+      _ => end += 1
+    }
+  }
+  (Literal, end)
+}
+
+///|
+fn Lexer::pattern(
+  self : Lexer,
+  offset : Int32,
+  mode : Mode,
+) -> (@syntax.TokenKind, Int32) {
+  let mut end = offset
+  while end < self.limit {
+    let char = self.char(end)
+    let is_special = match char {
+      '\'' | '"' | '\\' | '$' | '`' | '(' | ')' => true
+      ' ' | '\t' | '\n' | ';' | '&' | '<' | '>' => mode is Regex
+      '\r' => mode is Regex && self.char(end + 1) == '\n'
+      _ => false
+    }
+    if !is_special {
+      end += 1
+      continue
+    }
+    if end > offset {
+      break
+    }
+    return match char {
+      '\'' => self.single_quoted(offset)
+      '"' => (DoubleQuote, offset + 1)
+      '\\' => self.escape(offset)
+      '$' => self.dollar(offset)
+      '`' => (Backtick, offset + 1)
+      ' ' | '\t' => self.blank(offset)
+      '\n' | '\r' => (Newline, offset + self.newline_length(offset))
+      _ => self.operator(offset)
+    }
+  }
+  (Literal, end)
+}
+
+///|
+fn Lexer::quoted(
+  self : Lexer,
+  offset : Int32,
+  mode : Mode,
+) -> (@syntax.TokenKind, Int32) {
+  let mut end = offset
+  while end < self.limit {
+    let token : (@syntax.TokenKind, Int32)? = match self.char(end) {
+      '"' if mode is DoubleQuote => Some((DoubleQuote, end + 1))
+      '\\' =>
+        match self.char(end + 1) {
+          '$' | '`' | '\\' => Some((Escape, end + 2))
+          '"' if mode is DoubleQuote => Some((Escape, end + 2))
+          _ if self.newline_length(end + 1) > 0 => Some(self.escape(end))
+          _ => None
+        }
+      '$' | '`' => self.expansion(end)
+      _ => None
+    }
+    if token is Some(token) {
+      if end == offset {
+        return token
+      }
+      break
+    }
+    end += 1
+  }
+  (Literal, end)
+}
+
+///|
+fn Lexer::parameter(
+  self : Lexer,
+  offset : Int32,
+  mode : Mode,
+) -> (@syntax.TokenKind, Int32) {
+  match self.char(offset) {
+    '}' => return (RBrace, offset + 1)
+    '\'' if mode is Parameter => return self.single_quoted(offset)
+    '"' => return (DoubleQuote, offset + 1)
+    '\\' => return self.escape(offset)
+    '$' if mode is Parameter => return self.dollar(offset)
+    '$' | '`' => return self.expansion(offset).unwrap_or((Literal, offset + 1))
+    _ => ()
+  }
+  let mut end = offset + 1
+  while end < self.limit {
+    match self.char(end) {
+      '}' | '"' | '\\' | '$' | '`' => break
+      '\'' if mode is Parameter => break
+      _ => end += 1
+    }
+  }
+  (Literal, end)
+}
+
+///|
+fn Lexer::arithmetic(
+  self : Lexer,
+  offset : Int32,
+) -> (@syntax.TokenKind, Int32) {
+  match self.char(offset) {
+    '(' => return (LParen, offset + 1)
+    ')' => return (RParen, offset + 1)
+    '[' => return (LBracket, offset + 1)
+    ']' => return (RBracket, offset + 1)
+    ';' => return (Semi, offset + 1)
+    '\'' => return self.single_quoted(offset)
+    '"' => return (DoubleQuote, offset + 1)
+    '\\' => return self.escape(offset)
+    '$' => return self.dollar(offset)
+    '`' => return (Backtick, offset + 1)
+    _ => ()
+  }
+  let mut end = offset + 1
+  while end < self.limit &&
+        !(self.char(end)
+        is ('(' | ')' | '[' | ']' | ';' | '\'' | '"' | '\\' | '$' | '`')) {
+    end += 1
+  }
+  (Literal, end)
 }

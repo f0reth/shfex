@@ -1,5 +1,6 @@
 import {
-  "f0reth/shfex/lexer",
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
 }
 
 pkgtype(kind: "foreign_library")

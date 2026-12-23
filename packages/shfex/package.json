@@ -1,9 +1,27 @@
 {
   "name": "shfex",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.0.1",
   "description": "Linter and formatter for shell scripts",
+  "keywords": [
+    "shell",
+    "bash",
+    "sh",
+    "posix",
+    "linter",
+    "formatter"
+  ],
+  "homepage": "https://github.com/f0reth/shfex#readme",
+  "bugs": "https://github.com/f0reth/shfex/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/f0reth/shfex.git",
+    "directory": "packages/shfex"
+  },
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "shfex": "dist/cli.js"
+  },
   "exports": {
     ".": {
       "node": {
@@ -17,6 +35,10 @@
     }
   },
   "files": [
-    "dist"
-  ]
+    "dist",
+    "THIRD_PARTY_LICENSES"
+  ],
+  "scripts": {
+    "prepublishOnly": "cd ../.. && npm run build && npm run check && npm test"
+  }
 }

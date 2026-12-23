@@ -6,11 +6,15 @@ pub fn build(String) -> String
 
 pub fn identity(String) -> String
 
+pub fn parse(String, Bool) -> Int32
+
+pub fn restore(String, Bool) -> String
+
 pub fn scan(String) -> Int32
 
 pub fn stringify(String) -> String
 
-pub fn tokenize(String) -> Int32
+pub fn verdict(String, Bool) -> String
 
 // Errors
 

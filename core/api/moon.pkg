@@ -1,4 +1,9 @@
 import {
+  "f0reth/shfex/diagnostic",
+  "f0reth/shfex/dialect",
+  "f0reth/shfex/lint" @linter,
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
   "moonbitlang/core/json",
 }
 

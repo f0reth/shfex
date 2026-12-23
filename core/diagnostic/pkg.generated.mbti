@@ -1,0 +1,48 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/diagnostic"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn to_json(Array[Diagnostic], String) -> @json.Json
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  code : String
+  message : String
+  severity : Severity
+  start : Int32
+  end : Int32
+  fixes : Array[Fix]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Edit {
+  start : Int32
+  end : Int32
+  text : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Fix {
+  title : String
+  safe : Bool
+  edits : Array[Edit]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Severity {
+  Error
+  Warning
+  Info
+}
+
+// Type aliases
+
+// Traits

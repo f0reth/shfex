@@ -4,9 +4,20 @@ import { instantiateWasm } from "../packages/shfex/dist/loader.js";
 
 /**
  * @param {"js" | "wasm"} backend
- * @returns {Promise<Record<string, (source: string) => string | number>>}
+ * @returns {Promise<{
+ *   identity(source: string): string,
+ *   scan(source: string): number,
+ *   build(source: string): string,
+ *   stringify(source: string): string,
+ *   parse(source: string, posix: boolean): number,
+ *   restore(source: string, posix: boolean): string,
+ *   verdict(source: string, posix: boolean): string,
+ * }>}
  */
 export async function loadBench(backend) {
-  if (backend === "js") return import("./dist/bench.js");
-  return instantiateWasm(await readFile(new URL("./dist/bench.wasm", import.meta.url)));
+  const core =
+    backend === "js"
+      ? await import("./dist/bench.js")
+      : await instantiateWasm(await readFile(new URL("./dist/bench.wasm", import.meta.url)));
+  return /** @type {any} */ (core);
 }

@@ -1,0 +1,602 @@
+///|
+/// 単語、展開、代入。
+
+///|
+fn is_word_part(kind : @syntax.TokenKind) -> Bool {
+  kind
+  is (Literal
+  | Escape
+  | SingleQuoted
+  | AnsiQuoted
+  | Unterminated
+  | DoubleQuote
+  | LocaleQuote
+  | Variable
+  | Backtick
+  | ParameterOpen
+  | CommandOpen
+  | BraceCommandOpen
+  | ArithmeticOpen
+  | LegacyArithmeticOpen
+  | ProcessOpen
+  | ExtglobOpen)
+}
+
+///|
+/// 何も読まなければ false。`mode` は単語の先頭の字句モード。
+fn Parser::word(self : Parser, mode : @lexer.Mode) -> Bool {
+  guard is_word_part(self.peek(mode).kind) else { return false }
+  let checkpoint = self.checkpoint()
+  self.part(self.peek(mode))
+  self.word_rest(checkpoint)
+  true
+}
+
+///|
+/// 単語の 2 つ目以降の部品を読み、`checkpoint` 以降をまとめる。
+fn Parser::word_rest(self : Parser, checkpoint : Int32) -> Unit {
+  while true {
+    let token = self.peek(WordPart)
+    if is_word_part(token.kind) {
+      self.part(token)
+    } else if token.kind is LineContinuation {
+      // 行継続の後に単語の続きがなければ、次の単語の前の空白として扱う。
+      let next = self.after_continuations(token, WordPart)
+      guard is_word_part(next.kind) else { break }
+      while self.offset < next.start {
+        self.bump(self.peek(WordPart))
+      }
+    } else {
+      break
+    }
+  }
+  ignore(self.wrap(checkpoint, Word))
+}
+
+///|
+/// 単語、引用文字列、算術式などに共通する 1 つの部品。
+fn Parser::part(self : Parser, token : @syntax.Token) -> Unit {
+  match token.kind {
+    Unterminated => {
+      self.bump(token)
+      self.unclosed("`'`", self.last_token())
+    }
+    DoubleQuote | LocaleQuote => self.double_quoted(token)
+    Backtick => self.backtick(token)
+    ArithmeticOpen =>
+      if !self.arithmetic(3) {
+        // `$((a); (b))` のように、サブシェルで始まるコマンド置換。
+        self.substitution(CommandOpen, self.offset + 2)
+      }
+    ParameterOpen
+    | CommandOpen
+    | BraceCommandOpen
+    | LegacyArithmeticOpen
+    | ProcessOpen
+    | ExtglobOpen => {
+      guard self.enter() else { return }
+      match token.kind {
+        ParameterOpen => self.parameter(token)
+        LegacyArithmeticOpen => self.legacy_arithmetic(token)
+        ExtglobOpen => self.extended_glob(token)
+        _ => self.substitution(token.kind, token.end)
+      }
+      self.leave()
+    }
+    _ => self.bump(token)
+  }
+}
+
+///|
+fn Parser::double_quoted(self : Parser, token : @syntax.Token) -> Unit {
+  let checkpoint = self.checkpoint()
+  self.bump(token)
+  let opener = self.last_token()
+  let quoted = self.quoted
+  self.quoted = true
+  while true {
+    let token = self.peek(DoubleQuote)
+    match token.kind {
+      Eof => {
+        self.unclosed("`\"`", opener)
+        break
+      }
+      DoubleQuote => {
+        self.bump(token)
+        break
+      }
+      _ => self.part(token)
+    }
+  }
+  self.quoted = quoted
+  ignore(self.wrap(checkpoint, DoubleQuoted))
+}
+
+///|
+/// `$(...)`、`<(...)`、`${ ...; }`。
+fn Parser::substitution(
+  self : Parser,
+  open : @syntax.TokenKind,
+  end : Int32,
+) -> Unit {
+  let checkpoint = self.checkpoint()
+  let start = self.at(self.offset)
+  self.push(open, end)
+  let opener = self.last_token()
+  let { pending_start, quoted, substituted, .. } = self
+  self.pending_start = self.pending.length()
+  self.quoted = false
+  self.substituted = true
+  let kind : @syntax.NodeKind = if open is BraceCommandOpen {
+    if self.char(self.offset) == '|' {
+      // `${| cmd; }` の `|` は、展開の種類を示す。
+      self.push(ParameterOperator, self.offset + 1)
+    }
+    ignore(self.list(RBRACE))
+    self.close(RBRACE, "`}`", opener)
+    self.extension("`${ cmd; }`", start)
+    BraceCommandSubstitution
+  } else {
+    ignore(self.list(RPAREN))
+    self.close_paren(opener)
+    if open is ProcessOpen {
+      self.extension("process substitution", start)
+      ProcessSubstitution
+    } else {
+      CommandSubstitution
+    }
+  }
+  // 閉じ括弧までに改行がなければ、heredoc の本文は外側の改行の後にある。
+  self.pending_start = pending_start
+  self.quoted = quoted
+  self.substituted = substituted
+  ignore(self.wrap(checkpoint, kind))
+}
+
+///|
+/// `` `...` ``。閉じる `` ` `` を先に決め、エスケープを外した内側を別の Parser で解析する。
+fn Parser::backtick(self : Parser, token : @syntax.Token) -> Unit {
+  guard self.enter() else { return }
+  let checkpoint = self.checkpoint()
+  self.bump(token)
+  let opener = self.last_token()
+  let mut close = self.offset
+  let mut escaped = false
+  while !(self.char(close) is ('`' | -1)) {
+    if self.char(close) == '\\' && close + 1 < self.lexer.limit {
+      escaped = escaped || self.is_backtick_escape(close)
+      close += 1
+    }
+    close += 1
+  }
+  let inner = if escaped {
+    self.unescaped_backtick(close)
+  } else {
+    Parser::new(
+      { ..self.lexer, limit: close, },
+      self.origin,
+      self.shared,
+      self.offset,
+    )
+  }
+  let truncated = self.shared.truncated
+  ignore(inner.list(0))
+  inner.flush()
+  self.shared.truncated = truncated
+  self.offset = close
+  if self.char(close) == '`' {
+    self.push(Backtick, close + 1)
+  } else {
+    self.unclosed("`` ` ``", opener)
+  }
+  ignore(self.wrap(checkpoint, BacktickSubstitution))
+  self.leave()
+}
+
+///|
+/// `offset` の `\` は、バッククォートの内側を解析する前に取り除かれる。
+fn Parser::is_backtick_escape(self : Parser, offset : Int32) -> Bool {
+  match self.char(offset + 1) {
+    '$' | '`' | '\\' => true
+    '"' => self.quoted
+    _ => false
+  }
+}
+
+///|
+/// 現在位置から `close` までのエスケープを外した文字列の Parser。
+fn Parser::unescaped_backtick(self : Parser, close : Int32) -> Parser {
+  let text = StringBuilder()
+  let origin = []
+  let mut offset = self.offset
+  // エスケープ以外の部分はまとめて写す。
+  let mut copied = offset
+  while offset < close {
+    origin.push(self.at(offset))
+    if self.char(offset) == '\\' && self.is_backtick_escape(offset) {
+      text.write_view(self.lexer.text[copied:offset])
+      copied = offset + 1
+      offset += 2
+    } else {
+      offset += 1
+    }
+  }
+  text.write_view(self.lexer.text[copied:close])
+  origin.push(self.at(close))
+  let text = text.to_string()
+  Parser::new(
+    { ..self.lexer, text, limit: text.length(), },
+    Some(origin),
+    self.shared,
+    0,
+  )
+}
+
+///|
+/// `((...))` と `$((...))`。`open` は開始トークンの長さ。対応する `))` で閉じなければ、
+/// 開始位置まで戻して false を返す。
+fn Parser::arithmetic(self : Parser, open : Int32) -> Bool {
+  let shared = self.shared
+  let start = self.offset
+  let key = self.at(start)
+  let decision = shared.arithmetic.get(key)
+  if decision is Some(false) || shared.retry_budget < 0 {
+    return false
+  }
+  let is_final = decision is Some(true) || shared.attempts >= MAX_ATTEMPTS
+  guard self.enter() else { return true }
+  let checkpoint = self.checkpoint()
+  let errors = shared.errors.length()
+  let extensions = shared.extensions.length()
+  let truncated = shared.truncated
+  let pending = self.pending.length()
+  if !is_final {
+    shared.attempts += 1
+  }
+  self.push(ArithmeticOpen, start + open)
+  let opener = self.last_token()
+  let is_closed = self.arithmetic_rest()
+  if !is_final {
+    shared.attempts -= 1
+  }
+  self.leave()
+  let result = is_closed || is_final
+  shared.arithmetic[key] = result
+  if result {
+    if !is_closed {
+      self.unclosed("`))`", opener)
+    }
+    if open == 3 {
+      ignore(self.wrap(checkpoint, ArithmeticExpansion))
+    }
+  } else {
+    shared.retry_budget -= self.offset - start
+    shared.elements.truncate(checkpoint)
+    shared.errors.truncate(errors)
+    shared.extensions.truncate(extensions)
+    shared.truncated = truncated
+    self.trivia.clear()
+    self.pending.truncate(pending)
+    self.offset = start
+  }
+  result
+}
+
+///|
+/// 算術式の開始トークンより後ろ。`))` で閉じれば true。
+fn Parser::arithmetic_rest(self : Parser) -> Bool {
+  let mut parens = 0
+  while true {
+    let token = self.peek(Arithmetic)
+    match token.kind {
+      Eof => return false
+      LParen => {
+        parens += 1
+        self.bump(token)
+      }
+      RParen if parens > 0 => {
+        parens -= 1
+        self.bump(token)
+      }
+      RParen => {
+        guard self.char(token.end) == ')' else { return false }
+        self.push(ArithmeticClose, token.end + 1)
+        return true
+      }
+      _ => self.part(token)
+    }
+  }
+  false
+}
+
+///|
+/// `[` から対応する `]` までの、算術式または連想配列のキー。
+fn Parser::brackets(self : Parser, opener : @syntax.Token) -> Unit {
+  let mut depth = 1
+  while depth > 0 {
+    let token = self.peek(Arithmetic)
+    match token.kind {
+      Eof => {
+        self.unclosed("`]`", opener)
+        return
+      }
+      LBracket => {
+        depth += 1
+        self.bump(token)
+      }
+      RBracket => {
+        depth -= 1
+        self.bump(token)
+      }
+      _ => self.part(token)
+    }
+  }
+}
+
+///|
+/// Bash の古い算術展開 `$[...]`。
+fn Parser::legacy_arithmetic(self : Parser, token : @syntax.Token) -> Unit {
+  let checkpoint = self.checkpoint()
+  self.bump(token)
+  self.brackets(self.last_token())
+  ignore(self.wrap(checkpoint, ArithmeticExpansion))
+}
+
+///|
+fn Parser::subscript(self : Parser) -> Unit {
+  guard self.enter() else { return }
+  let checkpoint = self.checkpoint()
+  self.push(LBracket, self.offset + 1)
+  self.brackets(self.last_token())
+  ignore(self.wrap(checkpoint, Subscript))
+  self.leave()
+}
+
+///|
+/// 括弧の内側は構文木に分けず、引用と展開だけを区別する。
+fn Parser::extended_glob(self : Parser, token : @syntax.Token) -> Unit {
+  let checkpoint = self.checkpoint()
+  let start = self.at(self.offset)
+  self.bump(token)
+  self.group(self.last_token())
+  self.extension("extended glob", start)
+  ignore(self.wrap(checkpoint, ExtendedGlob))
+}
+
+///|
+/// 開始済みの括弧に対応する `)` まで。括弧はパターンの一部なので Literal とする。
+fn Parser::group(self : Parser, opener : @syntax.Token) -> Unit {
+  let mut depth = 1
+  while depth > 0 {
+    let token = self.peek(Group)
+    match token.kind {
+      Eof => {
+        self.unclosed("`)`", opener)
+        return
+      }
+      LParen => {
+        depth += 1
+        self.push(Literal, token.end)
+      }
+      RParen => {
+        depth -= 1
+        self.push(if depth == 0 { RParen } else { Literal }, token.end)
+      }
+      _ => self.part(token)
+    }
+  }
+}
+
+///|
+/// `${...}`。名前や演算子として読めない内容は、シェルと同じく構文エラーにはせず
+/// （実行時に bad substitution になる）、残りを単語として保持する。
+fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
+  let checkpoint = self.checkpoint()
+  let start = self.at(self.offset)
+  self.bump(token)
+  let opener = self.last_token()
+  let mut extended = false
+  let mut indirect = false
+  if self.char(self.offset) == '#' {
+    let name = self.lexer.parameter_name_end(self.offset + 1)
+    if name > self.offset + 1 && self.char(name) is ('}' | '[') {
+      self.push(ParameterOperator, self.offset + 1)
+    }
+  } else if self.char(self.offset) == '!' {
+    let next = self.char(self.offset + 1)
+    if next is ('0'..<='9') ||
+      self.lexer.name_end(self.offset + 1) > self.offset + 1 {
+      self.push(ParameterOperator, self.offset + 1)
+      extended = true
+      indirect = true
+    }
+  }
+  let name = self.lexer.parameter_name_end(self.offset)
+  let mut literal_quotes = false
+  if name > self.offset {
+    self.push(Name, name)
+    if self.char(self.offset) == '[' {
+      self.subscript()
+      extended = true
+    }
+    let end = self.lexer.parameter_operator_end(self.offset)
+    let operator = self.lexer.text[self.offset:end]
+    let is_standard = operator
+      is (":-"
+      | "-"
+      | ":="
+      | "="
+      | ":?"
+      | "?"
+      | ":+"
+      | "+"
+      | "%"
+      | "%%"
+      | "#"
+      | "##")
+    if end > self.offset && (indirect || operator != "*") {
+      literal_quotes = self.is_posix() &&
+        self.quoted &&
+        is_standard &&
+        !(operator is ("%" | "%%" | "#" | "##"))
+      extended = extended || !is_standard
+      self.push(ParameterOperator, end)
+    }
+  }
+  let mode : @lexer.Mode = if literal_quotes {
+    QuotedParameter
+  } else {
+    Parameter
+  }
+  if !(self.peek(mode).kind is (RBrace | Eof)) {
+    let checkpoint = self.checkpoint()
+    while !(self.peek(mode).kind is (RBrace | Eof)) {
+      self.part(self.peek(mode))
+    }
+    ignore(self.wrap(checkpoint, Word))
+  }
+  if self.peek(mode).kind is RBrace {
+    self.bump(self.peek(mode))
+    if extended {
+      self.extension("this parameter expansion", start)
+    }
+  } else {
+    self.unclosed("`}`", opener)
+  }
+  ignore(self.wrap(checkpoint, ParameterExpansion))
+}
+
+///|
+/// 代入、または代入と同じ形で始まる単語。どちらでもなければ何も読まずに false を返す。
+fn Parser::assignment(self : Parser) -> Bool {
+  let name = self.lexer.name_end(self.offset)
+  guard name > self.offset && self.peek(Word).kind is Literal else {
+    return false
+  }
+  let is_subscript = self.char(name) == '[' &&
+    (!self.is_posix() || self.is_subscript_assignment(name))
+  guard is_subscript || self.assignment_operator_end(name) > name else {
+    return false
+  }
+  let checkpoint = self.checkpoint()
+  let start = self.at(self.offset)
+  self.push(Name, name)
+  let mut extended = is_subscript
+  if is_subscript {
+    self.subscript()
+    if self.assignment_operator_end(self.offset) == self.offset {
+      // `a[0]` のような glob を含む通常の単語。
+      self.rename_to_literal(checkpoint)
+      self.word_rest(checkpoint)
+      return true
+    }
+  }
+  extended = self.char(self.offset) == '+' || extended
+  self.push(AssignmentOperator, self.assignment_operator_end(self.offset))
+  if self.char(self.offset) == '(' {
+    self.array()
+    extended = true
+  } else {
+    ignore(self.word(WordPart))
+  }
+  if extended {
+    self.extension("this assignment", start)
+  }
+  ignore(self.wrap(checkpoint, Assignment))
+  true
+}
+
+///|
+fn Parser::rename_to_literal(self : Parser, index : Int32) -> Unit {
+  guard self.shared.elements[index] is Token(token) else { return }
+  self.shared.elements[index] = Token({ ..token, kind: Literal, })
+}
+
+///|
+/// `=` または `+=` の終わり。なければ `offset`。
+fn Parser::assignment_operator_end(self : Parser, offset : Int32) -> Int32 {
+  match self.char(offset) {
+    '=' => offset + 1
+    '+' if self.char(offset + 1) == '=' => offset + 2
+    _ => offset
+  }
+}
+
+///|
+/// POSIX sh では `a[` も通常の単語なので、対応する `]` の直後に `=` か `+=` が続く場合だけ
+/// 添字とみなす。引用符と括弧の外では、改行と `;` を越えて探さない。
+fn Parser::is_subscript_assignment(self : Parser, offset : Int32) -> Bool {
+  // 不正な入力で同じ範囲を繰り返し調べないよう、算術式の読み直しと同じ上限を使う。
+  guard self.shared.retry_budget >= 0 else { return false }
+  let mut end = offset
+  let mut brackets = 0
+  let mut parens = 0
+  let mut quote = -1
+  let close = while true {
+    let char = self.char(end)
+    match char {
+      -1 => break None
+      '\\' if quote != '\'' => end += 1
+      _ if quote == char => quote = -1
+      _ if quote != -1 => ()
+      '\'' | '"' | '`' => quote = char
+      '(' => parens += 1
+      ')' if parens > 0 => parens -= 1
+      _ if parens > 0 => ()
+      '\n' | ';' => break None
+      '[' => brackets += 1
+      ']' => {
+        brackets -= 1
+        if brackets == 0 {
+          break Some(end + 1)
+        }
+      }
+      _ => ()
+    }
+    end += 1
+  } nobreak {
+    None
+  }
+  self.shared.retry_budget -= end - offset
+  close is Some(close) && self.assignment_operator_end(close) > close
+}
+
+///|
+/// 配列の値 `(...)`。
+fn Parser::array(self : Parser) -> Unit {
+  let checkpoint = self.checkpoint()
+  self.bump(self.peek(Word))
+  let opener = self.last_token()
+  while true {
+    self.skip_newlines()
+    let token = self.peek(Word)
+    if token.kind is RParen {
+      self.bump(token)
+      break
+    } else if token.kind is Eof {
+      self.unclosed("`)`", opener)
+      break
+    } else if self.char(self.offset) == '[' {
+      self.array_element()
+    } else if !self.word(Word) {
+      self.unexpected()
+      self.bump_error(Word)
+    }
+  }
+  ignore(self.wrap(checkpoint, ArrayLiteral))
+}
+
+///|
+/// `[key]=value`、または `[a-z]*` のような単語。
+fn Parser::array_element(self : Parser) -> Unit {
+  let checkpoint = self.checkpoint()
+  self.subscript()
+  let end = self.assignment_operator_end(self.offset)
+  if end == self.offset {
+    self.word_rest(checkpoint)
+    return
+  }
+  self.push(AssignmentOperator, end)
+  ignore(self.word(WordPart))
+  ignore(self.wrap(checkpoint, Assignment))
+}

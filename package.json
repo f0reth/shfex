@@ -9,6 +9,8 @@
     "build": "node scripts/build-core.mjs && tsc -p packages/shfex",
     "check": "moon fmt --check && moon check --target all --deny-warn && tsc -p tests",
     "test": "moon test --target js,wasm-gc && vitest run",
+    "test:fuzz": "node tests/fuzz/fuzz.mjs",
+    "test:corpus": "node tests/compatibility/corpus.mjs",
     "bench": "node benchmarks/benchmark.mjs"
   },
   "devDependencies": {

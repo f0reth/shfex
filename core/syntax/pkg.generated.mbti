@@ -1,0 +1,156 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/syntax"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Dialect {
+  Posix
+  Bash
+}
+
+#derive(@debug.Debug)
+pub(all) enum Element {
+  Node(Node)
+  Token(Token)
+}
+pub fn Element::end(Self) -> Int32
+pub fn Element::start(Self) -> Int32
+
+type LineIndex
+pub fn LineIndex::new(String) -> Self
+pub fn LineIndex::position(Self, Int32) -> (Int32, Int32)
+
+#derive(@debug.Debug)
+pub(all) struct Node {
+  kind : NodeKind
+  start : Int32
+  end : Int32
+  children : Array[Element]
+}
+pub fn Node::each(Self, (Self) -> Unit) -> Unit
+pub fn Node::each_token(Self, (Token) -> Unit) -> Unit
+pub fn Node::restore(Self, String) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NodeKind {
+  List
+  AndOr
+  Pipeline
+  SimpleCommand
+  Subshell
+  BraceGroup
+  IfClause
+  WhileClause
+  UntilClause
+  ForClause
+  ArithmeticForClause
+  SelectClause
+  DoGroup
+  CaseClause
+  CaseItem
+  FunctionDefinition
+  Coproc
+  ArithmeticCommand
+  ConditionalCommand
+  ConditionalOr
+  ConditionalAnd
+  ConditionalNot
+  ConditionalGroup
+  ConditionalUnary
+  ConditionalBinary
+  Redirect
+  HeredocBody
+  Assignment
+  Subscript
+  ArrayLiteral
+  Word
+  DoubleQuoted
+  ParameterExpansion
+  CommandSubstitution
+  BacktickSubstitution
+  BraceCommandSubstitution
+  ArithmeticExpansion
+  ProcessSubstitution
+  ExtendedGlob
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Token {
+  kind : TokenKind
+  start : Int32
+  end : Int32
+}
+pub fn Token::text(Self, String) -> StringView
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokenKind {
+  Eof
+  Error
+  Blank
+  Newline
+  LineContinuation
+  Comment
+  Literal
+  Escape
+  SingleQuoted
+  AnsiQuoted
+  Unterminated
+  DoubleQuote
+  LocaleQuote
+  Variable
+  Backtick
+  ParameterOpen
+  CommandOpen
+  BraceCommandOpen
+  ArithmeticOpen
+  ArithmeticClose
+  LegacyArithmeticOpen
+  ProcessOpen
+  ExtglobOpen
+  LBracket
+  RBracket
+  RBrace
+  Keyword
+  Name
+  AssignmentOperator
+  ParameterOperator
+  ConditionalOperator
+  LParen
+  RParen
+  Semi
+  SemiSemi
+  SemiAnd
+  SemiSemiAnd
+  And
+  AndAnd
+  Pipe
+  PipePipe
+  PipeAnd
+  IoNumber
+  IoVariable
+  Less
+  Great
+  DLess
+  DLessDash
+  TLess
+  LessAnd
+  LessGreat
+  DGreat
+  GreatAnd
+  GreatPipe
+  AndGreat
+  AndDGreat
+  HeredocEnd
+}
+
+// Type aliases
+
+// Traits

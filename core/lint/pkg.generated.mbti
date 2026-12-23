@@ -1,0 +1,19 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/lint"
+
+import {
+  "f0reth/shfex/diagnostic",
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
+}
+
+// Values
+pub fn lint(String, @parser.Parsed, @syntax.Dialect, (String) -> Bool) -> Array[@diagnostic.Diagnostic]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

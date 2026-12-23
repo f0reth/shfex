@@ -11,7 +11,8 @@ const sources = {
   crlf: "echo hi \r\nls\r",
   unicode: "echo 'é 日本語 😀' # e\u0301\n",
   control: "\0\u0001\b\t\u007f\u2028\u2029\\\"/",
-  loneSurrogates: "a\ud800b\udc00c",
+  loneSurrogates: "a\ud800b\udc00c\\\ud800",
+  loneSurrogatesAfterEscapes: "\\\udc00 ''\n\udc00\t\udc00\u0001\udc00",
   large: "echo 日本語 😀\n".repeat(10_000),
 };
 
@@ -33,6 +34,50 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
       diagnostics: [],
     });
     expect(engine.lint("echo").dialect).toBe("bash");
+  });
+
+  test("reports diagnostics with positions and fixes", () => {
+    expect(engine.lint("#!/bin/sh\r\necho '😀' $a")).toEqual({
+      dialect: "posix",
+      syntaxValid: true,
+      diagnostics: [
+        {
+          code: "SH001",
+          message: expect.any(String),
+          severity: "warning",
+          range: { start: { line: 1, character: 10 }, end: { line: 1, character: 12 } },
+          fixes: [
+            {
+              title: expect.any(String),
+              safety: "unsafe",
+              edits: [
+                {
+                  range: { start: { line: 1, character: 10 }, end: { line: 1, character: 10 } },
+                  newText: '"',
+                },
+                {
+                  range: { start: { line: 1, character: 12 }, end: { line: 1, character: 12 } },
+                  newText: '"',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("does not transform invalid or unsupported sources", () => {
+    for (const [source, code] of [
+      ["if true", "syntax-error"],
+      ["#!/bin/zsh\n", "unsupported-dialect"],
+    ] as const) {
+      const failure = { ok: false, diagnostics: [expect.objectContaining({ code })] };
+      expect(engine.format(source)).toEqual(failure);
+      expect(engine.fix(source)).toEqual(failure);
+    }
+    expect(engine.lint("if true").syntaxValid).toBe(false);
+    expect(engine.lint("#!/bin/zsh\n").dialect).toBe(null);
   });
 
   test("resolves the configuration", () => {
@@ -63,7 +108,7 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
 
 test("backends return the same results", () => {
   const run = (engine: Engine) =>
-    Object.values(sources).map((source) => [
+    [...Object.values(sources), "a $b `c`; fi", "[[ $a", "#!/bin/zsh"].map((source) => [
       engine.lint(source),
       engine.format(source),
       engine.fix(source),

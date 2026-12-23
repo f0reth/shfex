@@ -1,0 +1,10 @@
+import {
+  "f0reth/shfex/lexer",
+  "f0reth/shfex/syntax",
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/encoding/utf8",
+}
+
+import {
+  "f0reth/shfex/ast",
+} for "test"

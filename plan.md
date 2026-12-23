@@ -70,20 +70,24 @@ flowchart TD
 
 | 字句モード | 対象 |
 | --- | --- |
-| command | 通常のコマンド、予約語、代入 |
-| double-quote | 二重引用符内の文字列と展開 |
-| parameter | `${...}` 内の演算子と単語 |
-| arithmetic | `$((...))`、`((...))` |
-| conditional | `[[ ... ]]`、`=~` の右辺 |
-| case-pattern | `case` のパターン |
-| heredoc | Here Document（以下 heredoc）の本文 |
+| Command | コマンドの先頭。`!(` は否定とサブシェルとして読む |
+| Word | 引数、リダイレクト先、`case` のパターンなど、単語が始まりうる位置 |
+| WordPart | 単語の途中。`#` はコメントにならない |
+| Conditional | `[[ ... ]]` の単語と演算子 |
+| Regex / Group | `=~` の右辺 / その括弧や extglob の内側 |
+| DoubleQuote | 二重引用符内の文字列と展開 |
+| Parameter / QuotedParameter | `${...}` の演算子より後ろ / そのうち `'` が引用符にならない場合 |
+| Arithmetic | `$((...))`、`((...))`、`$[...]`、配列の添字 |
+| Heredoc | Here Document（以下 heredoc）の本文 |
 
-- モードはスタックで管理し、`"$(cmd "$x")"` のような入れ子に対応する。
+- Lexer は状態を持たず、モードの入れ子は Parser の再帰で管理する。`"$(cmd "$x")"` のような入れ子にも対応する。構文の入れ子は 200 段までとし、超えた場合は構文エラーにする。
+- バッククォートは閉じる位置を先に決め、エスケープを外した内側を、元の位置との対応表を持つ別の Parser で解析する。
 - heredoc は開始演算子を読んだ時点で待ち行列に入れ、次の改行後に本文を読む。
 - 方言は字句解析にも影響するため、解析開始前に確定する。
-- `$((` は算術展開とコマンド置換（`$( (...) ...)`）のどちらにもなりうる。まず arithmetic として読み、対応する `))` で閉じなければ開始位置まで巻き戻してコマンド置換として読み直す。コマンド位置の `((` も同様とする。入れ子で処理時間が指数的に増えないよう、開始位置ごとに判定結果を記録する。
-- extglob（`!(a|b)`、`@(...)` など）は、`shopt -s extglob` の有無を静的に確定できないため、Bash モードでは単語の中で常に受理する。ただし、コマンド位置の `!(` は否定とサブシェルとして読む。
+- `$((` は算術展開とコマンド置換（`$( (...) ...)`）のどちらにもなりうる。まず arithmetic として読み、対応する `))` で閉じなければ開始位置まで巻き戻してコマンド置換として読み直す。コマンド位置の `((` も同様とする。入れ子で処理時間が指数的に増えないよう、開始位置ごとに判定結果を記録し、試し読みの入れ子と読み直しの総量に上限を設ける。
+- extglob（`!(a|b)`、`@(...)` など）は、`shopt -s extglob` の有無を静的に確定できないため、Bash モードでは単語の中で常に受理する。ただし、コマンド位置の `!(` は否定とサブシェル、コマンドの最初の単語に続く `+()` のような空の括弧は関数定義として読む。
 - 上の 2 点は `bash -n` や `dash -n` と判定が異なりうる（`bash -n` は `shopt` を実行せず extglob を構文エラーとし、dash は `$((echo a); (echo b))` を構文エラーとする）。意図した差として記録する。
+- そのほかの意図した差と理由は、`tests/compatibility/differences.mjs` に記録する。記録にない差はテストの失敗になる。
 
 ### 構文木
 
@@ -121,11 +125,11 @@ Wasm GC が常に JS より高速とは仮定しない。auto の既定は、次
 ```text
 shfex/
 ├── core/
-│   ├── lexer/ parser/ syntax/ ast/ diagnostic/ semantic/
-│   ├── lint/rules/
+│   ├── syntax/ dialect/ lexer/ parser/ ast/ diagnostic/ semantic/
+│   ├── lint/           # 1 ルール 1 ファイル
 │   ├── format/ fix/ config/
 │   ├── api/            # moon.pkg, api.mbt
-│   └── bench/          # ベンチマーク用の FFI。npm には含めない
+│   └── bench/          # ベンチマークと Fuzz Test 用の FFI。npm には含めない
 ├── packages/
 │   ├── shfex/
 │   │   ├── src/        # engine.ts, loader.ts, types.ts, node.ts, browser.ts, cli.ts
@@ -135,7 +139,7 @@ shfex/
 │       ├── src/        # extension.ts, diagnostics.ts, formatter.ts, worker.ts
 │       └── package.json
 ├── benchmarks/         # fixtures/, results/, benchmark.mjs, README.md
-├── tests/              # fixtures/, integration/, compatibility/
+├── tests/              # fixtures/, integration/, compatibility/, fuzz/
 ├── scripts/
 ├── .github/workflows/
 └── moon.mod, package.json, README.md, plan.md, LICENSE
@@ -161,7 +165,7 @@ pub fn fix(source : String, options : String) -> String
 pub fn resolve_config(request : String) -> String
 ```
 
-Phase 1 の実装は FFI 検証用のプレースホルダーで、実際の Lint、Format、設定の解釈は行わない。`format` と `fix` は入力をそのまま返し、`resolveConfig` は既定値を返す。
+Phase 2 の時点で動くのは `lint`（3 ルール）だけ。`format` と `fix` は構文を確認して入力をそのまま返し、`resolveConfig` は既定値を返す。
 
 - `options`、`request` と戻り値は JSON 文字列とし、形式は「8. JS / TypeScript API」の型に対応させる。
 - 構文エラーは例外ではなく戻り値で表す。
@@ -472,7 +476,7 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 
 ## 10. npm パッケージ
 
-パッケージ名とコマンド名はともに `shfex`。npm では 2026-12-23 時点で未登録、VS Code Marketplace は未確認。最初の公開（Phase 2 の `0.0.x`）の直前に両方の空きを確認し、npm で使えなければスコープ付きの名前にする。
+パッケージ名とコマンド名はともに `shfex`。2026-12-23 時点で、npm と VS Code Marketplace のどちらにも登録がない。最初の公開（Phase 2 の `0.0.x`）の直前に再確認し、npm で使えなければスコープ付きの名前にする。
 
 ### package.json
 
@@ -761,18 +765,20 @@ flowchart TD
 - 例: POSIX sh モードの `a=(one two)` は SH010 の対象で `syntaxValid` は true。閉じ括弧を欠く `a=(one two` は `syntax-error` とし、未完成のノードには SH010 を出さない。
 - SH010 の無効化や抑制で解析結果や `syntaxValid` は変わらない。Bash モードでは SH010 を報告しない。
 
-POSIX sh モードでの扱いは次の表を基準とし、表にない構文は Phase 2 で追加する。
+POSIX sh モードでの扱いは次の表のとおりとする。SH010 の対象は、Parser が構文の完結を確認して記録する。
 
 | 構文 | 扱い |
 | --- | --- |
-| `[[ ]]`、`((...))`、`for ((;;))`、`select`、`coproc`、`function` | SH010 |
+| `[[ ]]`、`((...))`、`for ((;;))`、`select`、`coproc`、`function` | SH010。`[[` や `select` は POSIX sh では通常のコマンド名だが、Bash の構文として解析する |
+| `for` と `select` の本体の `{ ...; }`、`! ! cmd`、変数名の形ではない関数名（`f-g()`） | SH010 |
 | 配列（`a=(...)`、`a+=(...)`、`a[0]=x`、`${a[0]}`）、`+=` による代入 | SH010 |
-| `${a//x/y}`、`${a:0:1}`、`${!a}`、`${a^^}` などの Bash 固有の展開 | SH010 |
+| `${a//x/y}`、`${a:0:1}`、`${!a}`、`${a^^}`、`${ cmd; }` などの Bash 固有の展開 | SH010 |
 | `<<<`、プロセス置換、`\|&`、`;;&`、extglob | SH010 |
+| `>&1>file` のように、複製元の記述子に空白なしで続くリダイレクト | SH010 |
 | `&>`、`&>>` | SH010。POSIX では `echo &>f` が「`echo &` と `>f`」として有効なため、AST は POSIX の意味で構築する |
 | `$'...'`、`;&` | 報告しない（POSIX.1-2024 で標準化。dash 0.5.12 など未対応の実装がある点は文書化する） |
 | `local` | 報告しない（標準外だが、dash と ash を含む多くの実装が対応） |
-| `declare`、`source`、`shopt` などの Bash 固有のコマンド、`{a,b}` | 初期リリースでは報告しない（構文としては POSIX sh でも有効） |
+| `declare`、`source`、`shopt` などの Bash 固有のコマンド、`time`、`{a,b}`、`{fd}>file`、`$"..."`、`$[...]` | 初期リリースでは報告しない（構文としては POSIX sh でも有効）。AST は POSIX の意味で構築する |
 
 `dash -n` は `[[ a == b ]]`、`${a//x/y}`、`echo &>f` などを構文エラーにしないため、方言違反の判定基準には使わない。
 
@@ -782,7 +788,7 @@ POSIX sh モードでの扱いは次の表を基準とし、表にない構文�
 
 | ID | 名前 | 検出内容 | 重大度 | 自動修正 |
 | --- | --- | --- | --- | --- |
-| SH001 | unquoted-variable | 単語分割や glob 展開が起きる位置の、引用符のない `$var`。`$?`、`$#`、`$$`、`$!` は対象外 | warning | unsafe |
+| SH001 | unquoted-variable | 単語分割や glob 展開が起きる位置の、引用符のない `$var`。`$?` などの特殊変数、コマンド名、`for` の単語、`${dir:+-C "$dir"}` の形は対象外 | warning | unsafe |
 | SH002 | unquoted-command-substitution | 同様の位置の、引用符のない `$(...)` | warning | unsafe |
 | SH003 | unquoted-arguments | 引用符のない `$@` | error | unsafe |
 | SH004 | legacy-backtick | `` `...` `` によるコマンド置換 | info | safe（条件付き） |
@@ -1173,24 +1179,24 @@ GitHub Actions を使用する。
 
 ### Phase 2: Lexer / Parser
 
-- [ ] Token と字句モードの定義
-- [ ] ロスレス CST の設計
-- [ ] AST ビューの設計
-- [ ] Parser から制御する Lexer
-- [ ] 方言の判定と `unsupported-dialect`
-- [ ] POSIX sh Parser
-- [ ] Bash Parser
-- [ ] `$((` / `((` の巻き戻しと extglob の処理
-- [ ] POSIX sh モードでの Bash 固有構文の表（17章）の確定
-- [ ] CST から元のソースを復元するテスト
-- [ ] Source Location
-- [ ] Error Recovery
-- [ ] AST の Golden Test、異常系、コマンド置換の入れ子と複数の heredoc のテスト
-- [ ] `bash -n` / `dash -n` との構文判定の差分テスト
-- [ ] 時間・メモリ上限付きの Fuzz Test
-- [ ] Parser のベンチマーク
-- [ ] 縦断検証: SH001、SH004、SH009 と最小限の `check` コマンド
-- [ ] パッケージ名の空きの確認
+- [x] Token と字句モードの定義
+- [x] ロスレス CST の設計
+- [x] AST ビューの設計
+- [x] Parser から制御する Lexer
+- [x] 方言の判定と `unsupported-dialect`
+- [x] POSIX sh Parser
+- [x] Bash Parser
+- [x] `$((` / `((` の巻き戻しと extglob の処理
+- [x] POSIX sh モードでの Bash 固有構文の表（17章）の確定
+- [x] CST から元のソースを復元するテスト
+- [x] Source Location
+- [x] Error Recovery
+- [x] AST の Golden Test、異常系、コマンド置換の入れ子と複数の heredoc のテスト
+- [x] `bash -n` / `dash -n` との構文判定の差分テスト
+- [x] 時間・メモリ上限付きの Fuzz Test
+- [x] Parser のベンチマーク
+- [x] 縦断検証: SH001、SH004、SH009 と最小限の `check` コマンド
+- [x] パッケージ名の空きの確認
 - [ ] 試験版 `0.0.x` の npm 公開（最小限の `check` のみ。README に実験的な版であることと未対応の機能を明記）
 
 完了条件：
@@ -1202,6 +1208,19 @@ GitHub Actions を使用する。
 - 不完全な入力を含む Fuzz Test で、異常終了、タイムアウト、メモリ上限超過がない。
 - 最小限の `check` を実際のスクリプトに実行し、問題点を Phase 3 の設計に反映している。
 - 試験版を新規環境にインストールして `check` を実行でき、誤検出の報告を受け付ける窓口がある。
+
+未完了の条件：試験版の npm 公開。誤検出の報告は GitHub の Issues で受け付ける。配布物を Windows と Linux の新規環境にインストールして `check` を実行できることは確認済み。公開の設定（MIT ライセンス、`package.json`、公開前の自動テスト）は済み。
+
+検証結果（2026-12-23）：
+
+- OSS 13 リポジトリの 2,897 本を解析し、`bash -n` / `dash -n` との食い違いはなかった。構文エラーは 9 本で、いずれもシェルも構文エラーとする（多くは `#!/bin/sh` から始まる Tcl スクリプト）。`npm run test:corpus` で再現できる。
+- Fuzz Test は、最終版の Parser で 5 つのシード（1、32、51〜53）、約 9 万入力を実行し、異常終了、1 回の呼び出しで 300 ms の超過、ヒープ 256 MiB の超過がなかった。
+
+Phase 3 の設計で検討する点（`check` を実行してわかった問題）：
+
+- SH001 の検出の多くは、`$opts` のような意図した分割と、`exit $status` や `[ $n -ge 1 ]` のような数値。引用で壊れる `${dir:+-C "$dir"}` は対象外にした。残りをどこまで絞るかは、重大度とあわせて決める。
+- シェルではないファイル（Tcl など）では、1 ファイルで数百件の構文エラーが出る。報告件数の上限か、最初のエラー以降の扱いを決める。
+- 構文エラーのあるファイルでは、回復後の構造をもとにしたルールの検出が的外れになりやすい。構文エラーより後ろの診断を抑えるかを決める。
 
 ### Phase 3: Linter / Formatter
 

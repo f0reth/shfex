@@ -1,0 +1,23 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/dialect"
+
+import {
+  "f0reth/shfex/syntax",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn detect(String) -> Detected
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Detected {
+  Supported(@syntax.Dialect)
+  Unsupported(Int32, Int32)
+}
+
+// Type aliases
+
+// Traits

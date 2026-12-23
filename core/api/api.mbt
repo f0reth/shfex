@@ -1,7 +1,7 @@
 ///|
 /// JS / Wasm GC 共通の FFI 境界。引数と戻り値はすべて JSON 文字列。
 ///
-/// Phase 1 では境界の検証だけを目的とし、解析・整形・設定の解釈は行わない。
+/// 整形、修正の適用、設定の解釈は未実装で、`format` と `fix` は入力をそのまま返す。
 /// 呼び出し側の誤りは `{"error": "..."}` で返し、Runtime Layer が例外に変換する。
 
 ///|
@@ -12,7 +12,7 @@ priv suberror InvalidInput {
 ///|
 fn respond(run : () -> Json raise InvalidInput) -> String {
   let response = run() catch { InvalidInput(message) => { "error": message } }
-  response.stringify()
+  to_json_text(response)
 }
 
 ///|
@@ -85,7 +85,7 @@ fn check_object(
 fn check_dialect(value : Json, path : String) -> Unit raise InvalidInput {
   guard value is ("auto" | "posix" | "bash") else {
     raise InvalidInput(
-      "\{path} must be \"auto\", \"posix\" or \"bash\": \{value.stringify()}",
+      "\{path} must be \"auto\", \"posix\" or \"bash\": \{to_json_text(value)}",
     )
   }
 }
@@ -94,7 +94,7 @@ fn check_dialect(value : Json, path : String) -> Unit raise InvalidInput {
 fn check_indent_style(value : Json, path : String) -> Unit raise InvalidInput {
   guard value is ("space" | "tab") else {
     raise InvalidInput(
-      "\{path} must be \"space\" or \"tab\": \{value.stringify()}",
+      "\{path} must be \"space\" or \"tab\": \{to_json_text(value)}",
     )
   }
 }
@@ -103,7 +103,7 @@ fn check_indent_style(value : Json, path : String) -> Unit raise InvalidInput {
 fn check_line_ending(value : Json, path : String) -> Unit raise InvalidInput {
   guard value is ("preserve" | "lf") else {
     raise InvalidInput(
-      "\{path} must be \"preserve\" or \"lf\": \{value.stringify()}",
+      "\{path} must be \"preserve\" or \"lf\": \{to_json_text(value)}",
     )
   }
 }
@@ -164,7 +164,7 @@ fn check_config_request(request : Map[String, Json]) -> Unit raise InvalidInput 
   for path, content in files {
     guard content is (String(_) | Null) else {
       raise InvalidInput(
-        "files[\{Json::string(path).stringify()}] must be a string or null",
+        "files[\{to_json_text(Json::string(path))}] must be a string or null",
       )
     }
   }
@@ -175,27 +175,125 @@ fn check_config_request(request : Map[String, Json]) -> Unit raise InvalidInput 
 }
 
 ///|
-/// 明示指定された方言を返す。ソースからの判定は Phase 2 で実装し、それまでは既定の Bash とする。
-fn resolve_dialect(options : Map[String, Json]) -> String {
-  if options.get("dialect") is Some("posix") {
-    "posix"
-  } else {
-    "bash"
+priv enum Analysis {
+  /// 未対応の方言。ソースは解析しない。
+  Unsupported(@diagnostic.Diagnostic)
+  Analyzed(@syntax.Dialect, @parser.Parsed)
+}
+
+///|
+fn analyze(source : String, options : Map[String, Json]) -> Analysis {
+  let dialect : @syntax.Dialect = match options.get("dialect") {
+    Some("posix") => Posix
+    Some("bash") => Bash
+    _ =>
+      match @dialect.detect(source) {
+        Supported(dialect) => dialect
+        Unsupported(start, end) =>
+          return Unsupported({
+            code: "unsupported-dialect",
+            message: "unsupported shell dialect: `\{source[start:end]}`",
+            severity: Error,
+            start,
+            end,
+            fixes: [],
+          })
+      }
+  }
+  Analyzed(dialect, @parser.parse(source, dialect))
+}
+
+///|
+fn syntax_errors(parsed : @parser.Parsed) -> Array[@diagnostic.Diagnostic] {
+  parsed.errors.map(error => {
+    code: "syntax-error",
+    message: error.message,
+    severity: Error,
+    start: error.start,
+    end: error.end,
+    fixes: [],
+  })
+}
+
+///|
+/// `rules` に従って、ルールが有効かどうかを判定する関数を返す。
+fn rule_filter(options : Map[String, Json]) -> (String) -> Bool {
+  let rules : Map[String, Json] = match options.get("rules") {
+    Some(Object(rules)) => rules
+    _ => Map([])
+  }
+  let contains = (key : String, code : String) => {
+    match rules.get(key) {
+      Some(Array(codes)) => Some(codes.contains(Json::string(code)))
+      _ => None
+    }
+  }
+  code => {
+    contains("select", code).unwrap_or(true) &&
+    !contains("ignore", code).unwrap_or(false)
   }
 }
 
 ///|
+/// 構文エラーとルールの診断。開始位置、コードの順に並べる。
+fn diagnose(
+  source : String,
+  parsed : @parser.Parsed,
+  dialect : @syntax.Dialect,
+  options : Map[String, Json],
+) -> Json {
+  let diagnostics = syntax_errors(parsed)
+  diagnostics.append(
+    @linter.lint(source, parsed, dialect, rule_filter(options)),
+  )
+  diagnostics.sort_by_key(diagnostic => (diagnostic.start, diagnostic.code))
+  @diagnostic.to_json(diagnostics, source)
+}
+
+///|
 #export_name("lint")
-pub fn lint(_source : String, options : String) -> String {
+pub fn lint(source : String, options : String) -> String {
   respond(() => {
     let options = parse_object(options)
     check_lint_options(options)
-    {
-      "dialect": resolve_dialect(options),
-      "syntaxValid": true,
-      "diagnostics": [],
+    match analyze(source, options) {
+      Unsupported(diagnostic) =>
+        {
+          "dialect": Json::null(),
+          "syntaxValid": false,
+          "diagnostics": @diagnostic.to_json([diagnostic], source),
+        }
+      Analyzed(dialect, parsed) =>
+        {
+          "dialect": if dialect is Posix {
+            "posix"
+          } else {
+            "bash"
+          },
+          "syntaxValid": Json::boolean(parsed.errors.is_empty()),
+          "diagnostics": diagnose(source, parsed, dialect, options),
+        }
     }
   })
+}
+
+///|
+/// 構文エラーと未対応の方言では、ソースを変換せずに診断だけを返す。
+fn transform(
+  source : String,
+  options : Map[String, Json],
+  run : (@syntax.Dialect, @parser.Parsed) -> Json,
+) -> Json {
+  let diagnostics = match analyze(source, options) {
+    Unsupported(diagnostic) => [diagnostic]
+    Analyzed(dialect, parsed) =>
+      if parsed.errors.is_empty() {
+        return run(dialect, parsed)
+      } else {
+        syntax_errors(parsed)
+      }
+  }
+  { "ok": false, "diagnostics": @diagnostic.to_json(diagnostics, source) }
 }
 
 ///|
@@ -205,7 +303,11 @@ pub fn format(source : String, options : String) -> String {
     let options = parse_object(options)
     check_source_options(options)
     check_format_values(options, "")
-    { "ok": true, "output": source, "changed": false }
+    transform(source, options, (_, _) => {
+      "ok": true,
+      "output": Json::string(source),
+      "changed": false,
+    })
   })
 }
 
@@ -216,7 +318,12 @@ pub fn fix(source : String, options : String) -> String {
     let options = parse_object(options)
     check_lint_options(options)
     optional(options, "", "unsafeFixes", check_boolean)
-    { "ok": true, "output": source, "appliedCount": 0, "remaining": [] }
+    transform(source, options, (dialect, parsed) => {
+      "ok": true,
+      "output": Json::string(source),
+      "appliedCount": 0,
+      "remaining": diagnose(source, parsed, dialect, options),
+    })
   })
 }
 

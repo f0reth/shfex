@@ -1,5 +1,5 @@
 ///|
-/// ベンチマーク専用の FFI。npm パッケージには含めない。
+/// ベンチマークと Fuzz Test 専用の FFI。npm パッケージには含めない。
 /// 各関数の戻り値は、両バックエンドの出力の一致を確認するためにも使う。
 
 ///|
@@ -39,22 +39,36 @@ pub fn stringify(source : String) -> String {
 }
 
 ///|
-/// 字句解析。戻り値は全トークンの種類と範囲から求めたハッシュ。
-#export_name("tokenize")
-pub fn tokenize(source : String) -> Int32 {
-  let mut hash = 0
-  for token in @lexer.tokenize(source) {
-    let kind = match token.kind {
-      Blank => 0
-      Newline => 1
-      LineContinuation => 2
-      Comment => 3
-      Word => 4
-      SingleQuoted => 5
-      DoubleQuoted => 6
-      Operator => 7
-    }
-    hash = (hash * 31 + kind) * 31 + token.end
+fn dialect(posix : Bool) -> @syntax.Dialect {
+  if posix {
+    Posix
+  } else {
+    Bash
   }
-  hash
+}
+
+///|
+/// 構文解析。戻り値は構文エラーの数。
+#export_name("parse")
+pub fn parse(source : String, posix : Bool) -> Int32 {
+  @parser.parse(source, dialect(posix)).errors.length()
+}
+
+///|
+/// 構文解析し、CST からソースを復元する。
+#export_name("restore")
+pub fn restore(source : String, posix : Bool) -> String {
+  @parser.parse(source, dialect(posix)).root.restore(source)
+}
+
+///|
+/// シェルとの比較に使う判定。`ok`、`extension <構文>`、`error <開始位置> <内容>` のいずれか。
+#export_name("verdict")
+pub fn verdict(source : String, posix : Bool) -> String {
+  let parsed = @parser.parse(source, dialect(posix))
+  match (parsed.errors, parsed.extensions) {
+    ([error, ..], _) => "error \{error.start} \{error.message}"
+    (_, [extension, ..]) => "extension \{extension.construct}"
+    _ => "ok"
+  }
 }

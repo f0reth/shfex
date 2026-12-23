@@ -2,7 +2,7 @@
 
 MoonBit で開発中の、シェルスクリプト向け Linter / Formatter。設計と予定は [plan.md](plan.md) を参照。
 
-現在は Phase 1（技術検証）の段階で、`lint`、`format`、`fix`、`resolveConfig` は FFI を検証するためのプレースホルダー。解析、整形、設定の解釈はまだ行わない。
+現在は Phase 2（Lexer / Parser）の段階で、POSIX sh と Bash の構文解析と、3 つのルール（SH001、SH004、SH009）による `check` だけが動く。`format` と `fix` は構文を確認して入力をそのまま返し、`resolveConfig` は既定値を返す。
 
 ## 開発
 
@@ -13,14 +13,39 @@ npm ci
 npm run build   # MoonBit を JS / Wasm GC にビルドし、TypeScript をコンパイル
 npm run check   # フォーマットと型のチェック
 npm test        # MoonBit と TypeScript のテスト（build の後に実行）
+npm run test:fuzz -- --seconds 60 --seed 2   # Fuzz Test
+npm run test:corpus   # OSS のスクリプトでの検証（初回はネットワーク接続が必要）
 npm run bench   # ベンチマーク
 ```
 
 | ディレクトリ | 内容 |
 | --- | --- |
 | `core/api` | npm パッケージに同梱するコアの FFI |
-| `core/lexer` | 小規模 Lexer |
-| `core/bench` | ベンチマーク用の FFI |
+| `core/syntax` | ロスレス CST とソースの位置 |
+| `core/dialect` | 方言の判定 |
+| `core/lexer` | Parser が字句モードを指定する Lexer |
+| `core/parser` | Parser |
+| `core/ast` | CST を参照する型付きビュー |
+| `core/diagnostic`、`core/lint` | 診断とルール |
+| `core/bench` | ベンチマークと Fuzz Test 用の FFI |
 | `packages/shfex` | npm パッケージ |
-| `benchmarks` | [ベンチマーク](benchmarks/README.md)と[結果](benchmarks/results/2026-12-23-phase1.md) |
-| `tests/integration` | JS API とバックエンドの一致のテスト |
+| `benchmarks` | [ベンチマーク](benchmarks/README.md)と[結果](benchmarks/results/2026-12-23-phase2.md) |
+| `tests/integration` | JS API、CLI、バックエンドの一致のテスト |
+| `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、OSS のスクリプトでの検証 |
+| `tests/fuzz` | Fuzz Test |
+
+`bash -n` / `dash -n` との比較は、Bash 5 以降と dash の両方が PATH にある場合だけ実行する。
+
+## npm への公開
+
+`packages/shfex/package.json` の `version` を上げて `npm install --package-lock-only` を実行し、次を実行する。公開の前に、ビルド、チェック、テストが自動で走る。
+
+```bash
+npm login
+npm publish -w shfex --dry-run   # 内容の確認
+npm publish -w shfex
+```
+
+## ライセンス
+
+[MIT](LICENSE)。配布物に含まれる MoonBit 標準ライブラリは Apache-2.0（[THIRD_PARTY_LICENSES](packages/shfex/THIRD_PARTY_LICENSES)）。

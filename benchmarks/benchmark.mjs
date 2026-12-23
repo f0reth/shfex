@@ -11,7 +11,7 @@ const BACKENDS = ["js", "wasm"];
 const WARM_ROUNDS = 3;
 const COLD_ROUNDS = 20;
 const STRING_WORKLOADS = ["baseline", "identity", "scan", "build", "stringify", "engine.format"];
-const STRING_FIXTURES = ["1,000 lines", "unicode, 1,000 lines"];
+const STRING_FIXTURE = "1,000 lines";
 
 function runWorker(script, ...args) {
   const worker = fileURLToPath(new URL(script, import.meta.url));
@@ -89,11 +89,11 @@ function sizeRow(label, directory, name) {
 
 console.error("cold start");
 const cold = measure(COLD_ROUNDS, "./cold-start.mjs");
-const lexer = Object.keys(fixtures).map((fixture) => warmRow("tokenize", fixture));
-const strings = STRING_FIXTURES.flatMap((fixture) =>
-  STRING_WORKLOADS.map((workload) => warmRow(workload, fixture)),
+const [parser, linter] = ["parse", "engine.lint"].map((workload) =>
+  Object.keys(fixtures).map((fixture) => warmRow(workload, fixture)),
 );
-const largest = lexer[Object.keys(fixtures).indexOf("10,000 lines")];
+const strings = STRING_WORKLOADS.map((workload) => warmRow(workload, STRING_FIXTURE));
+const largest = linter[Object.keys(fixtures).indexOf("10,000 lines")];
 const warmHeader = [
   "処理", "入力", "p50 js", "p50 wasm", "p95 js", "p95 wasm", "p99 js", "p99 wasm",
   "p50 の比 (wasm / js)", "MB/s js", "MB/s wasm",
@@ -115,13 +115,17 @@ ${table(
     ["Cold Start (ms)", ...BACKENDS.map((backend) => ms(summarize(cold[backend], "totalMs")))],
     ["Initialization (ms)", ...BACKENDS.map((backend) => ms(summarize(cold[backend], "initMs")))],
     ["Peak RSS、起動のみ (MiB)", ...BACKENDS.map((backend) => mib(summarize(cold[backend], "peakRssKiB")))],
-    ["Peak RSS、10,000 行の tokenize (MiB)", ...largest.peakRss],
+    ["Peak RSS、10,000 行の lint (MiB)", ...largest.peakRss],
   ],
 )}
 
-## Lexer (ms)
+## Parser (ms)
 
-${table(warmHeader, lexer.map(({ cells }) => cells))}
+${table(warmHeader, parser.map(({ cells }) => cells))}
+
+## Lint (ms)
+
+${table(warmHeader, linter.map(({ cells }) => cells))}
 
 ## 文字列処理と FFI (ms)
 
@@ -133,6 +137,6 @@ ${table(
   ["成果物", "js", "js (gzip)", "wasm", "wasm (gzip)"],
   [
     sizeRow("core（npm に同梱）", "../packages/shfex/dist", "core"),
-    sizeRow("bench（Lexer と文字列処理）", "./dist", "bench"),
+    sizeRow("bench（Parser と文字列処理）", "./dist", "bench"),
   ],
 )}`);

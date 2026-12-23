@@ -1,0 +1,38 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/parser"
+
+import {
+  "f0reth/shfex/syntax",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse(String, @syntax.Dialect) -> Parsed
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct BashExtension {
+  construct : String
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct Parsed {
+  root : @syntax.Node
+  errors : Array[SyntaxError]
+  extensions : Array[BashExtension]
+  heredocs : Map[Int32, @syntax.Node]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SyntaxError {
+  message : String
+  start : Int32
+  end : Int32
+}
+
+// Type aliases
+
+// Traits

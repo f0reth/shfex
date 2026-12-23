@@ -2,32 +2,40 @@
 package "f0reth/shfex/lexer"
 
 import {
+  "f0reth/shfex/syntax",
   "moonbitlang/core/debug",
 }
 
 // Values
-pub fn tokenize(String) -> Array[Token]
 
 // Errors
 
 // Types and methods
-#derive(Eq, @debug.Debug)
-pub(all) struct Token {
-  kind : TokenKind
-  start : Int32
-  end : Int32
+pub(all) struct Lexer {
+  text : String
+  limit : Int32
+  dialect : @syntax.Dialect
 }
+pub fn Lexer::char(Self, Int32) -> Int32
+pub fn Lexer::name_end(Self, Int32) -> Int32
+pub fn Lexer::newline_length(Self, Int32) -> Int32
+pub fn Lexer::next(Self, Int32, Mode) -> @syntax.Token
+pub fn Lexer::parameter_name_end(Self, Int32) -> Int32
+pub fn Lexer::parameter_operator_end(Self, Int32) -> Int32
 
 #derive(Eq, @debug.Debug)
-pub(all) enum TokenKind {
-  Blank
-  Newline
-  LineContinuation
-  Comment
+pub(all) enum Mode {
+  Command
   Word
-  SingleQuoted
-  DoubleQuoted
-  Operator
+  WordPart
+  Conditional
+  Regex
+  Group
+  DoubleQuote
+  Parameter
+  QuotedParameter
+  Arithmetic
+  Heredoc
 }
 
 // Type aliases
