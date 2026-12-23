@@ -1,0 +1,19 @@
+{
+  "name": "shfex-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "node scripts/build-core.mjs && tsc -p packages/shfex",
+    "check": "moon fmt --check && moon check --target all --deny-warn && tsc -p tests",
+    "test": "moon test --target js,wasm-gc && vitest run",
+    "bench": "node benchmarks/benchmark.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,35 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/lexer"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn tokenize(String) -> Array[Token]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Token {
+  kind : TokenKind
+  start : Int32
+  end : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokenKind {
+  Blank
+  Newline
+  LineContinuation
+  Comment
+  Word
+  SingleQuoted
+  DoubleQuoted
+  Operator
+}
+
+// Type aliases
+
+// Traits

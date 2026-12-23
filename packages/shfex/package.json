@@ -1,0 +1,22 @@
+{
+  "name": "shfex",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Linter and formatter for shell scripts",
+  "type": "module",
+  "exports": {
+    ".": {
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "default": {
+        "types": "./dist/browser.d.ts",
+        "default": "./dist/browser.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ]
+}
