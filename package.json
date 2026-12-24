@@ -12,10 +12,12 @@
     "test:fuzz": "node tests/fuzz/fuzz.mjs",
     "test:corpus": "node tests/compatibility/corpus.mjs",
     "test:proofs": "cd proofs && lake build && node ../tests/proofs/conformance.mjs",
-    "bench": "node benchmarks/benchmark.mjs"
+    "bench": "node benchmarks/benchmark.mjs",
+    "bench:cli": "node benchmarks/cli.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "ajv": "^8.20.0",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }

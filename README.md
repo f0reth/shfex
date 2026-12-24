@@ -2,7 +2,7 @@
 
 MoonBit で開発中の、シェルスクリプト向け Linter / Formatter。設計と予定は [plan.md](plan.md) を参照。
 
-Phase 3（Linter / Formatter）までを実装した。JS API では 15 のルールによる `lint`、`format`、`fix`、設定を解釈する `resolveConfig` が動く。CLI は `check` だけで、`format`、`--fix`、設定ファイルの読み込みは Phase 4 で追加する。
+Phase 4（npm / CLI）までを実装した。`shfex check` と `shfex format`、JS API が動く。使い方は [packages/shfex/README.md](packages/shfex/README.md) を参照。
 
 ## 開発
 
@@ -17,6 +17,7 @@ npm run test:fuzz -- --seconds 60 --seed 2   # Fuzz Test
 npm run test:corpus   # OSS のスクリプトでの検証（初回はネットワーク接続が必要）
 npm run test:proofs   # Lean 4 による証明の検査と、モデルと実装の比較（build の後に実行）
 npm run bench   # ベンチマーク
+npm run bench:cli   # CLI の総実行時間
 ```
 
 | ディレクトリ | 内容 |
@@ -33,9 +34,9 @@ npm run bench   # ベンチマーク
 | `core/format` | Formatter と等価性の判定 |
 | `core/config` | 設定ファイルと `.editorconfig` の解釈 |
 | `core/bench` | ベンチマークと Fuzz Test 用の FFI |
-| `packages/shfex` | npm パッケージ |
-| `benchmarks` | [ベンチマーク](benchmarks/README.md)と[結果](benchmarks/results/2026-12-24-phase3.md) |
-| `tests/integration` | JS API、CLI、バックエンドの一致のテスト |
+| `packages/shfex` | npm パッケージ。CLI は `src/cli.ts` と `src/cli/` |
+| `benchmarks` | [ベンチマーク](benchmarks/README.md)と結果（[コア](benchmarks/results/2026-12-24-phase3.md)、[CLI](benchmarks/results/2026-12-24-phase4.md)） |
+| `tests/integration` | JS API、CLI、設定のスキーマ、配布物、バックエンドの一致のテスト |
 | `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、変換前後の実行結果の比較、OSS のスクリプトでの検証 |
 | `tests/fuzz` | Fuzz Test |
 | `proofs`、`tests/proofs` | [Lean 4 による証明](proofs/README.md)と、モデルと実装の比較 |

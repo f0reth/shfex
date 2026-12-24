@@ -1,0 +1,148 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "shfex configuration",
+  "description": "shfex.json or shfex.jsonc",
+  "type": "object",
+  "allowComments": true,
+  "allowTrailingCommas": true,
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "The schema for editors. shfex does not read it.",
+      "type": "string"
+    },
+    "extends": {
+      "description": "Relative path of a configuration file to inherit from, or an array of them. Later files take precedence, and this file overrides all of them.",
+      "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+    },
+    "dialect": { "$ref": "#/definitions/dialect" },
+    "files": {
+      "description": "Files to process.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extendInclude": {
+          "description": "Files to process in addition to `*.sh`, `*.bash` and extensionless files with a shell shebang.",
+          "allOf": [{ "$ref": "#/definitions/globs" }]
+        },
+        "exclude": {
+          "description": "Files to exclude from both linting and formatting.",
+          "allOf": [{ "$ref": "#/definitions/globs" }]
+        },
+        "respectGitignore": {
+          "description": "Whether to skip files ignored by .gitignore, .ignore and .git/info/exclude.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "lint": {
+      "description": "Linter settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "select": { "$ref": "#/definitions/select" },
+        "ignore": { "$ref": "#/definitions/ignore" },
+        "exclude": {
+          "description": "Files to exclude from linting only.",
+          "allOf": [{ "$ref": "#/definitions/globs" }]
+        }
+      }
+    },
+    "format": {
+      "description": "Formatter settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "indentStyle": { "$ref": "#/definitions/indentStyle" },
+        "indentWidth": { "$ref": "#/definitions/indentWidth" },
+        "lineEnding": { "$ref": "#/definitions/lineEnding" },
+        "exclude": {
+          "description": "Files to exclude from formatting only.",
+          "allOf": [{ "$ref": "#/definitions/globs" }]
+        }
+      }
+    },
+    "overrides": {
+      "description": "Settings for matching files. Later entries take precedence.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["includes"],
+        "properties": {
+          "includes": {
+            "description": "Files to apply these settings to.",
+            "allOf": [{ "$ref": "#/definitions/globs" }]
+          },
+          "dialect": { "$ref": "#/definitions/dialect" },
+          "lint": {
+            "description": "Linter settings.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "select": { "$ref": "#/definitions/select" },
+              "ignore": { "$ref": "#/definitions/ignore" }
+            }
+          },
+          "format": {
+            "description": "Formatter settings.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "indentStyle": { "$ref": "#/definitions/indentStyle" },
+              "indentWidth": { "$ref": "#/definitions/indentWidth" },
+              "lineEnding": { "$ref": "#/definitions/lineEnding" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "globs": {
+      "description": "Globs relative to the directory of this file.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "dialect": {
+      "description": "Shell dialect. `auto` uses the `# shellcheck shell=...` comment or the shebang, and falls back to Bash.",
+      "enum": ["auto", "posix", "bash"],
+      "default": "auto"
+    },
+    "select": {
+      "description": "Rules to enable. All rules are enabled by default.",
+      "allOf": [{ "$ref": "#/definitions/rules" }]
+    },
+    "ignore": {
+      "description": "Rules to disable. Takes precedence over `select`.",
+      "allOf": [{ "$ref": "#/definitions/rules" }]
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "SH001", "SH002", "SH003", "SH004", "SH005", "SH006", "SH007", "SH008",
+          "SH009", "SH010", "SH011", "SH012", "SH013", "SH014", "SH015"
+        ]
+      }
+    },
+    "indentStyle": {
+      "description": "Indentation character.",
+      "enum": ["tab", "space"],
+      "default": "tab"
+    },
+    "indentWidth": {
+      "description": "Number of spaces per level when `indentStyle` is `space`.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647,
+      "default": 2
+    },
+    "lineEnding": {
+      "description": "`preserve` keeps CRLF. `lf` converts it to LF, including inside quoted strings and here-documents.",
+      "enum": ["preserve", "lf"],
+      "default": "preserve"
+    }
+  }
+}

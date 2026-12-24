@@ -109,7 +109,7 @@ JS と Wasm GC の両方をビルドし、同じ API を提供する。Wasm GC �
 
 ### バックエンド選択の方針
 
-- auto: 用途ごとの既定を使う（当面は js）。Wasm GC 非対応環境では JS へフォールバックする。
+- auto: 用途ごとの既定を使う。Wasm GC 非対応環境では JS へフォールバックする。
 - js / wasm: JS / Wasm GC を強制し、自動フォールバックしない。
 
 Wasm GC が常に JS より高速とは仮定しない。auto の既定は、次をすべて満たした場合に限り、リリース単位で用途ごとに Wasm GC へ変更する。実行時に計測して選択することはしない。
@@ -118,7 +118,7 @@ Wasm GC が常に JS より高速とは仮定しない。auto の既定は、次
 - CLI は Cold Start を含む総実行時間の p50、VS Code は Warm Execution の p95 が 20% 以上改善する。
 - 出力が JS バックエンドと一致し、Peak RSS が 1.5 倍を超えない。
 
-既定は、対象の用途を実環境で計測できる段階で決める。CLI は Phase 4、VS Code は Phase 5 とし、それまでは js を使う。
+既定は、対象の用途を実環境で計測できる段階で決める。CLI は計測の結果（24章の Phase 4）から Wasm GC とした。VS Code は Phase 5 で決める。それまでの VS Code と、JS API では js を使う。
 
 ## 6. ディレクトリ構成
 
@@ -132,14 +132,14 @@ shfex/
 │   └── bench/          # ベンチマークと Fuzz Test 用の FFI。npm には含めない
 ├── packages/
 │   ├── shfex/
-│   │   ├── src/        # engine.ts, loader.ts, types.ts, node.ts, browser.ts, cli.ts
+│   │   ├── src/        # engine.ts, loader.ts, types.ts, node.ts, browser.ts, cli.ts, cli/
 │   │   ├── dist/       # core.js, core.wasm
 │   │   └── schema.json, package.json
 │   └── vscode/
 │       ├── src/        # extension.ts, diagnostics.ts, formatter.ts, worker.ts
 │       └── package.json
 ├── benchmarks/         # fixtures/, results/, benchmark.mjs, README.md
-├── tests/              # fixtures/, integration/, compatibility/, fuzz/
+├── tests/              # integration/, compatibility/, fuzz/
 ├── scripts/
 ├── .github/workflows/
 └── moon.mod, package.json, README.md, plan.md, LICENSE
@@ -375,7 +375,8 @@ shfex check script.sh
 shfex check --fix .
 shfex check --fix --unsafe-fixes .
 shfex check --output-format json .
-shfex check --backend auto .   # auto | js | wasm
+shfex check --backend auto .   # auto | js | wasm。format も同様
+shfex check --dialect posix .  # auto | posix | bash。format も同様
 
 # Format
 shfex format .
@@ -388,7 +389,7 @@ cat script.sh | shfex check -
 cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 ```
 
-- `format` は既定でファイルを書き換え、`--check` と `--diff` では書き換えない。標準入力の結果は標準出力に書き出す。
+- `format` は既定でファイルを書き換え、`--check` と `--diff` では書き換えない。標準入力の結果は標準出力に書き出す。書き換えたファイル（`--check` では差分があるファイル）のパスを標準出力に表示する。
 - `--line-ending` 省略時は設定ファイルと `.editorconfig` に従い、指定がなければ `preserve`。`lf` は引用文字列や heredoc のデータも変更しうるため、導入時は `--diff` での確認を推奨する。
 - `--stdin-filename` のパスをもとに設定ファイルを決定する。パスは Engine の `filename` にも渡し、方言判定に使う。
 - `check --fix -` は修正後のソースだけを標準出力に、残った診断を標準エラーに書き出す。
@@ -420,6 +421,7 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 - `path` は作業ディレクトリからの相対パス（区切りは `/`）。標準入力では `--stdin-filename` の値、なければ `-` とする。
 - `diagnostics` は「8. JS / TypeScript API」の `Diagnostic` と同じ形式で、位置も 0 始まり。`--fix` では修正後に残った診断を入れる。
 - `errors` には設定・探索・入力・実行時のエラーを入れる。
+- `errors` の `code` は `not-found`、`read-error`、`write-error`、`invalid-utf8`、`invalid-config`、`unsupported-dialect`、`internal-error` のいずれか。
 - 互換性のない変更では `version` を上げる。
 
 ### 対象ファイルの探索
@@ -441,11 +443,11 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 その他の規則:
 
 - `.github` などの隠しディレクトリも探索する。
-- `.gitignore` は、リポジトリのルートから対象ファイルのディレクトリまでを Git と同じ優先順位で適用する。リポジトリ外では、指定ディレクトリ以下のものを適用する。
+- `.gitignore` は、リポジトリのルートから対象ファイルのディレクトリまでを Git と同じ優先順位で適用する。リポジトリ外では、指定ディレクトリ以下のものを適用する。大文字と小文字を区別するかは、リポジトリの `core.ignorecase` に従う。
 - 利用者ごとのグローバルな gitignore は、環境で結果が変わるため参照しない。
-- 直接指定したファイル（`shfex check path/to/file`）は、拡張子や除外設定にかかわらず処理する。pre-commit などでは `--force-exclude` で除外設定を適用できる。
+- 直接指定したファイル（`shfex check path/to/file`）は、拡張子や除外設定にかかわらず処理する。pre-commit などでは `--force-exclude` で除外設定を適用できる。標準入力が除外される場合、変換の結果として入力をそのまま返す。
 - 引数の glob は展開せずシェルに任せる。パターンは設定ファイルで指定する。
-- 結果はパス順に出力し、重複ファイルは 1 回だけ処理する。
+- 結果はパス順に出力し、重複ファイルは 1 回だけ処理する。大文字と小文字の違いやシンボリックリンクで表記が異なっても、同じファイルとみなす。
 - 存在しないパス、読み取れないファイル、不正な UTF-8、直接指定された未対応方言のファイルはエラーとし、残りの処理は続ける。
 - エラーなく探索を終えて対象が 0 件なら、警告を表示して終了コード 0。探索・入力エラーが 1 件でもあれば（存在しないパスだけの指定など）、対象件数にかかわらず 2。
 
@@ -1277,21 +1279,21 @@ OSS での検出結果と、既知の誤検出：
 
 ### Phase 4: npm / CLI
 
-- [ ] CLI の実装
-- [ ] check コマンド
-- [ ] format コマンドと `--line-ending preserve|lf` オプション
-- [ ] fix / unsafe-fixes オプション
-- [ ] check オプション
-- [ ] バックエンド選択オプション
-- [ ] 標準入力・標準出力
-- [ ] JSON 出力（9章の形式）
-- [ ] 終了コード
-- [ ] 対象ファイルの探索と `.gitignore` 対応
-- [ ] 設定ファイルの探索と `.editorconfig` の読み込み（`end_of_line` を含む）
-- [ ] JSON Schema
-- [ ] TypeScript 型定義
-- [ ] README
-- [ ] CLI の総実行時間の計測と、CLI の既定バックエンドの決定
+- [x] CLI の実装
+- [x] check コマンド
+- [x] format コマンドと `--line-ending preserve|lf` オプション
+- [x] fix / unsafe-fixes オプション
+- [x] check オプション
+- [x] バックエンド選択オプション
+- [x] 標準入力・標準出力
+- [x] JSON 出力（9章の形式）
+- [x] 終了コード
+- [x] 対象ファイルの探索と `.gitignore` 対応
+- [x] 設定ファイルの探索と `.editorconfig` の読み込み（`end_of_line` を含む）
+- [x] JSON Schema
+- [x] TypeScript 型定義
+- [x] README
+- [x] CLI の総実行時間の計測と、CLI の既定バックエンドの決定
 - [ ] npm パッケージの正式公開（`0.1.0`）
 
 完了条件：
@@ -1300,6 +1302,20 @@ OSS での検出結果と、既知の誤検出：
 - 公開用パッケージを新規環境にインストールし、`check` と `format` を実行できる。
 - 公開用パッケージに `schema.json` が含まれ、設定例の `$schema` が解決され、設定の検証を通過する。
 - 15章の目標を満たすか、未達の項目と理由を記録している。
+
+未完了の条件：
+
+- 正式公開。`package.json` の版は `0.1.0` にした。公開には npm へのログインが必要。
+- macOS での Integration Test。`.github/workflows/ci.yml` で Windows、macOS、Linux のテストを実行するが、push するまで動作を確認できない。
+- 15章の基準環境（GitHub Actions）での計測。同じ CI が結果を記録する。
+
+検証結果（2026-12-24）：
+
+- Integration Test は Windows（Node.js 26）と Linux（WSL 2、Node.js 24）で通過した。配布物を新規の環境にインストールし、`check` と `format` の実行、設定例の検証、`$schema` の参照先を確認するテストを含む。
+- 無視ファイルの判定は、`git ls-files` の結果と比較している。
+- Node.js 20 と 22 は Wasm GC か JS String Builtins に対応していないが、`auto` が js にフォールバックして動作する。最低バージョンは 20 とした。
+- CLI の `auto` は Wasm GC とした。根拠は[ベンチマーク結果](benchmarks/results/2026-12-24-phase4.md)を参照。
+- 15章の目標は、手元の環境ではすべて満たした（拡張機能の初期化は Phase 5 で計測する）。
 
 ### Phase 5: VS Code Extension
 

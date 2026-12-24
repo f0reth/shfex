@@ -51,7 +51,7 @@ async function loadWasm(readWasm: ReadWasm): Promise<LoadedCore> {
 }
 
 /**
- * `autoBackend` は `auto` で優先するバックエンド。計測で条件を満たすまでは js とする。
+ * `autoBackend` は `auto` で優先するバックエンド。計測で条件を満たした用途だけ wasm にする。
  * フォールバックするのは、`auto` で Wasm GC に対応していない場合だけ。
  */
 export async function loadCore(

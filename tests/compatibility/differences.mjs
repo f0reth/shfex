@@ -144,6 +144,11 @@ export const differences = [
     shells: ["dash"],
     reason: "dash 0.5.12 は、POSIX.1-2024 の `$'...'` と、heredoc の終端に書いた展開に対応していない。",
     optional: true,
-    cases: ["echo $'a\\'b'", "cat <<$(x)\na\n$(x)\n", "cat <<$'EOF'\nbody\nEOF\nif"],
+    cases: [
+      "echo $'a\\'b'",
+      "cat <<$(x)\na\n$(x)\n",
+      "cat <<$'EOF'\nbody\nEOF\nif",
+      "cat <<$'\\x45OF'\nEOF\nfi",
+    ],
   },
 ];

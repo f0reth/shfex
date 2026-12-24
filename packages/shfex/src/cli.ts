@@ -1,92 +1,155 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { createEngine } from "./node.js";
-import type { Diagnostic } from "./types.js";
+import { check, format } from "./cli/commands.js";
+import { absolute } from "./cli/files.js";
+import { toEngine } from "./engine.js";
+import { loadCore, WasmUnsupportedError } from "./loader.js";
+import type { ConfigValues, Engine } from "./types.js";
 
-const USAGE = `Usage: shfex check <file>...
+const USAGE = `Usage:
+  shfex check [options] [path]...    Lint files
+  shfex format [options] [path]...   Format files in place
 
-Options:
-  --version   Print the version
-  --help      Print this message`;
+Directories are searched recursively. The default path is the current directory;
+"-" reads from standard input.
 
-/** 終了コード 2 になる、使い方と入力の誤り。 */
-class CliError extends Error {}
+Options for check:
+  --fix                         Apply safe fixes
+  --unsafe-fixes                With --fix, also apply fixes that may change behavior
+  --output-format <text|json>   Output format (default: text)
 
-async function version(): Promise<string> {
+Options for format:
+  --check                       List files that would change, without writing them
+  --diff                        Print the changes, without writing them
+  --line-ending <preserve|lf>   Keep CRLF, or convert it to LF
+
+Common options:
+  --config <path>               Use this configuration file for all files
+  --dialect <auto|posix|bash>   Shell dialect
+  --stdin-filename <path>       File name that standard input is treated as
+  --force-exclude               Apply exclusions to files given as arguments
+  --backend <auto|js|wasm>      Backend (default: auto)
+  --help                        Print this message
+  --version                     Print the version
+`;
+
+/** 引数の誤り。 */
+class UsageError extends Error {}
+
+const FLAG = { type: "boolean", default: false } as const;
+const VALUE = { type: "string" } as const;
+const COMMON = {
+  config: VALUE,
+  dialect: VALUE,
+  "stdin-filename": VALUE,
+  "force-exclude": FLAG,
+  backend: VALUE,
+  help: FLAG,
+} as const;
+const CHECK = { ...COMMON, fix: FLAG, "unsafe-fixes": FLAG, "output-format": VALUE } as const;
+const FORMAT = { ...COMMON, check: FLAG, diff: FLAG, "line-ending": VALUE } as const;
+
+function choice<const T extends string>(
+  name: string,
+  value: string | undefined,
+  choices: readonly T[],
+): T | undefined {
+  if (value === undefined || (choices as readonly string[]).includes(value)) return value as T;
+  throw new UsageError(`--${name} must be one of ${choices.join(", ")}: ${value}`);
+}
+
+type CommonValues = ReturnType<typeof parseArgs<{ options: typeof COMMON }>>["values"];
+
+function commonOptions(values: CommonValues, positionals: string[], format?: ConfigValues["format"]) {
+  const paths = positionals.length > 0 ? positionals : ["."];
+  const stdinFilename = values["stdin-filename"];
+  if (paths.includes("-") && paths.length > 1) {
+    throw new UsageError("standard input cannot be combined with other paths");
+  }
+  if (stdinFilename !== undefined && paths[0] !== "-") {
+    throw new UsageError('--stdin-filename requires the path "-"');
+  }
+  return {
+    paths,
+    stdinFilename,
+    configPath: values.config === undefined ? undefined : absolute(values.config),
+    forceExclude: values["force-exclude"],
+    overrides: { dialect: choice("dialect", values.dialect, ["auto", "posix", "bash"]), format },
+  };
+}
+
+/** `auto` は Wasm GC を優先する。根拠は benchmarks/results/2026-12-24-phase4.md。 */
+async function loadEngine(value = "auto"): Promise<Engine> {
+  const backend = choice("backend", value, ["auto", "js", "wasm"])!;
+  const readWasm = () => readFile(new URL("./core.wasm", import.meta.url));
+  return toEngine(await loadCore(backend, readWasm, "wasm"));
+}
+
+async function runCheck(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({ args, options: CHECK, allowPositionals: true });
+  if (values.help) return usage();
+  const { fix, "unsafe-fixes": unsafeFixes } = values;
+  const json = choice("output-format", values["output-format"], ["text", "json"]) === "json";
+  const options = commonOptions(values, positionals);
+  if (unsafeFixes && !fix) throw new UsageError("--unsafe-fixes requires --fix");
+  if (fix && json && options.paths[0] === "-") {
+    throw new UsageError("--fix and --output-format json both write to standard output");
+  }
+  return check(await loadEngine(values.backend), { ...options, fix, unsafeFixes, json });
+}
+
+async function runFormat(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({ args, options: FORMAT, allowPositionals: true });
+  if (values.help) return usage();
+  const lineEnding = choice("line-ending", values["line-ending"], ["preserve", "lf"]);
+  const options = commonOptions(values, positionals, { lineEnding });
+  const { check, diff } = values;
+  return format(await loadEngine(values.backend), { ...options, check, diff });
+}
+
+function usage(): number {
+  process.stdout.write(USAGE);
+  return 0;
+}
+
+async function version(): Promise<number> {
   const text = await readFile(new URL("../package.json", import.meta.url), "utf8");
-  return (JSON.parse(text) as { version: string }).version;
+  console.log((JSON.parse(text) as { version: string }).version);
+  return 0;
 }
 
-/** 不正な UTF-8 はエラーにする。BOM は位置がずれないように残す。 */
-async function readSource(path: string): Promise<string> {
-  try {
-    const bytes = await readFile(path);
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch (error) {
-    throw new CliError(`${path}: ${(error as Error).message}`);
+function main([command, ...args]: string[]): Promise<number> | number {
+  switch (command) {
+    case "check":
+      return runCheck(args);
+    case "format":
+      return runFormat(args);
+    case "--version":
+      return version();
+    case "--help":
+      return usage();
+    case undefined:
+      throw new UsageError("no command specified");
+    default:
+      throw new UsageError(`unknown command: ${command}`);
   }
 }
 
-function render(path: string, { code, message, severity, range }: Diagnostic): string {
-  const { line, character } = range.start;
-  return `${path}:${line + 1}:${character + 1}: ${severity} ${code} ${message}`;
-}
-
-/** 警告以上の診断があれば 1、処理できないファイルがあれば 2。 */
-async function check(paths: string[]): Promise<number> {
-  if (paths.length === 0) throw new CliError("no files specified");
-  const engine = await createEngine();
-  let exitCode = 0;
-  for (const path of paths) {
-    let source: string;
-    try {
-      source = await readSource(path);
-    } catch (error) {
-      console.error((error as Error).message);
-      exitCode = 2;
-      continue;
-    }
-    const { dialect, diagnostics } = engine.lint(source, { filename: path });
-    if (dialect === null) {
-      for (const diagnostic of diagnostics) console.error(render(path, diagnostic));
-      exitCode = 2;
-      continue;
-    }
-    for (const diagnostic of diagnostics) console.log(render(path, diagnostic));
-    if (diagnostics.some(({ severity }) => severity !== "info")) exitCode = Math.max(exitCode, 1);
-  }
-  return exitCode;
-}
-
-async function main(args: string[]): Promise<number> {
-  let parsed;
-  try {
-    parsed = parseArgs({
-      args,
-      allowPositionals: true,
-      options: { version: { type: "boolean" }, help: { type: "boolean" } },
-    });
-  } catch (error) {
-    throw new CliError((error as Error).message);
-  }
-  const { values, positionals } = parsed;
-  if (values.version) {
-    console.log(await version());
-    return 0;
-  }
-  if (values.help) {
-    console.log(USAGE);
-    return 0;
-  }
-  const [command, ...paths] = positionals;
-  if (command !== "check") throw new CliError(USAGE);
-  return check(paths);
-}
+// `shfex check . | head` のように、読み手が先に終了した場合。
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EPIPE") throw error;
+  process.exit();
+});
 
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  console.error(error instanceof CliError ? error.message : error);
+  const { code } = error as NodeJS.ErrnoException;
+  if (error instanceof UsageError || code?.startsWith("ERR_PARSE_ARGS")) {
+    console.error(`${(error as Error).message}\nRun "shfex --help" for usage.`);
+  } else {
+    console.error(error instanceof WasmUnsupportedError ? error.message : error);
+  }
   process.exitCode = 2;
 }

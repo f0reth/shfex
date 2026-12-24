@@ -1,6 +1,6 @@
 {
   "name": "shfex",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Linter and formatter for shell scripts",
   "keywords": [
     "shell",
@@ -19,6 +19,9 @@
   },
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "bin": {
     "shfex": "dist/cli.js"
   },
@@ -36,6 +39,7 @@
   },
   "files": [
     "dist",
+    "schema.json",
     "THIRD_PARTY_LICENSES"
   ],
   "scripts": {

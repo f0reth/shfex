@@ -8,6 +8,8 @@ npm run build
 npm run --silent bench > benchmarks/results/<日付>-<名前>.md   # 約 2 分
 ```
 
+CLI の総実行時間は `npm run --silent bench:cli` で計測する（約 1〜2 分）。CLI の既定のバックエンドはこの結果で決める。
+
 他の処理と並行して実行しない。
 
 ## 計測方法
