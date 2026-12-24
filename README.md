@@ -15,6 +15,7 @@ npm run check   # フォーマットと型のチェック
 npm test        # MoonBit と TypeScript のテスト（build の後に実行）
 npm run test:fuzz -- --seconds 60 --seed 2   # Fuzz Test
 npm run test:corpus   # OSS のスクリプトでの検証（初回はネットワーク接続が必要）
+npm run test:proofs   # Lean 4 による証明の検査と、モデルと実装の比較（build の後に実行）
 npm run bench   # ベンチマーク
 ```
 
@@ -33,8 +34,9 @@ npm run bench   # ベンチマーク
 | `tests/integration` | JS API、CLI、バックエンドの一致のテスト |
 | `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、OSS のスクリプトでの検証 |
 | `tests/fuzz` | Fuzz Test |
+| `proofs`、`tests/proofs` | [Lean 4 による証明](proofs/README.md)と、モデルと実装の比較 |
 
-`bash -n` / `dash -n` との比較は、Bash 5 以降と dash の両方が PATH にある場合だけ実行する。
+`bash -n` / `dash -n` との比較は、Bash 5 以降と dash の両方が PATH にある場合だけ実行する。`test:proofs` には [elan](https://github.com/leanprover/elan) が必要。
 
 ## npm への公開
 

@@ -11,6 +11,7 @@
     "test": "moon test --target js,wasm-gc && vitest run",
     "test:fuzz": "node tests/fuzz/fuzz.mjs",
     "test:corpus": "node tests/compatibility/corpus.mjs",
+    "test:proofs": "cd proofs && lake build && node ../tests/proofs/conformance.mjs",
     "bench": "node benchmarks/benchmark.mjs"
   },
   "devDependencies": {

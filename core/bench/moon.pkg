@@ -1,6 +1,8 @@
 import {
+  "f0reth/shfex/lexer",
   "f0reth/shfex/parser",
   "f0reth/shfex/syntax",
+  "moonbitlang/core/debug",
 }
 
 pkgtype(kind: "foreign_library")

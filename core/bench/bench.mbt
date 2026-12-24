@@ -72,3 +72,48 @@ pub fn verdict(source : String, posix : Bool) -> String {
     _ => "ok"
   }
 }
+
+///|
+/// すべての位置と字句モードでのトークン。`proofs` のモデルとの比較に使う。
+#export_name("tokens")
+pub fn tokens(source : String, posix : Bool) -> String {
+  let lexer : @lexer.Lexer = {
+    text: source,
+    limit: source.length(),
+    dialect: dialect(posix),
+  }
+  let modes : Array[@lexer.Mode] = [
+    Command,
+    Word,
+    WordPart,
+    Conditional,
+    Regex,
+    Group,
+    DoubleQuote,
+    Parameter,
+    QuotedParameter,
+    Arithmetic,
+    Heredoc,
+  ]
+  let output = []
+  for offset in 0..<=source.length() {
+    for mode in modes {
+      let { kind, end, .. } = lexer.next(offset, mode)
+      output.push("\{@debug.to_string(kind)}:\{end}")
+    }
+  }
+  output.join(" ")
+}
+
+///|
+/// すべての位置の行と桁。`proofs` のモデルとの比較に使う。
+#export_name("positions")
+pub fn positions(source : String) -> String {
+  let index = @syntax.LineIndex::new(source)
+  let output = []
+  for offset in 0..<=source.length() {
+    let (line, column) = index.position(offset)
+    output.push("\{line}:\{column}")
+  }
+  output.join(" ")
+}

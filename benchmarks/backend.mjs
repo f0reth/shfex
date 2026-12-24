@@ -12,6 +12,8 @@ import { instantiateWasm } from "../packages/shfex/dist/loader.js";
  *   parse(source: string, posix: boolean): number,
  *   restore(source: string, posix: boolean): string,
  *   verdict(source: string, posix: boolean): string,
+ *   tokens(source: string, posix: boolean): string,
+ *   positions(source: string): string,
  * }>}
  */
 export async function loadBench(backend) {
