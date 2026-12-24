@@ -228,7 +228,8 @@ describe("format", () => {
   ])("diffs can be applied with git: %s", async (_name, before, after) => {
     const { unifiedDiff } = await import("../../packages/shfex/dist/cli/diff.js");
     write({ file: before, patch: unifiedDiff("file", before, after) });
-    execFileSync("git", ["apply", "-p0", "--unidiff-zero", "patch"], { cwd: root });
+    // Git for Windows の既定の core.autocrlf=true では、適用結果が CRLF になる。
+    execFileSync("git", ["-c", "core.autocrlf=false", "apply", "-p0", "--unidiff-zero", "patch"], { cwd: root });
     expect(existsSync(join(root, "file")) ? read("file") : "").toBe(after);
   });
 });
