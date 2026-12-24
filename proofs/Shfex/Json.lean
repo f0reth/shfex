@@ -1,7 +1,7 @@
 import Shfex.Slice
 
 /-!
-`core/api/json.mbt` の `write_json_string` のモデルと証明。
+`core/config/json_text.mbt` の `write_json_string` のモデルと証明。
 
 `decode_encode`: 出力を JSON の文字列（RFC 8259）として読むと、元の文字列に戻る。
 単独のサロゲートも含め、どのコードユニットの列でも成り立つ。

@@ -2,7 +2,7 @@
 
 MoonBit で開発中の、シェルスクリプト向け Linter / Formatter。設計と予定は [plan.md](plan.md) を参照。
 
-現在は Phase 2（Lexer / Parser）の段階で、POSIX sh と Bash の構文解析と、3 つのルール（SH001、SH004、SH009）による `check` だけが動く。`format` と `fix` は構文を確認して入力をそのまま返し、`resolveConfig` は既定値を返す。
+Phase 3（Linter / Formatter）までを実装した。JS API では 15 のルールによる `lint`、`format`、`fix`、設定を解釈する `resolveConfig` が動く。CLI は `check` だけで、`format`、`--fix`、設定ファイルの読み込みは Phase 4 で追加する。
 
 ## 開発
 
@@ -28,11 +28,15 @@ npm run bench   # ベンチマーク
 | `core/parser` | Parser |
 | `core/ast` | CST を参照する型付きビュー |
 | `core/diagnostic`、`core/lint` | 診断とルール |
+| `core/suppression` | 抑制コメント |
+| `core/fix` | 自動修正の選択と適用 |
+| `core/format` | Formatter と等価性の判定 |
+| `core/config` | 設定ファイルと `.editorconfig` の解釈 |
 | `core/bench` | ベンチマークと Fuzz Test 用の FFI |
 | `packages/shfex` | npm パッケージ |
-| `benchmarks` | [ベンチマーク](benchmarks/README.md)と[結果](benchmarks/results/2026-12-23-phase2.md) |
+| `benchmarks` | [ベンチマーク](benchmarks/README.md)と[結果](benchmarks/results/2026-12-24-phase3.md) |
 | `tests/integration` | JS API、CLI、バックエンドの一致のテスト |
-| `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、OSS のスクリプトでの検証 |
+| `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、変換前後の実行結果の比較、OSS のスクリプトでの検証 |
 | `tests/fuzz` | Fuzz Test |
 | `proofs`、`tests/proofs` | [Lean 4 による証明](proofs/README.md)と、モデルと実装の比較 |
 

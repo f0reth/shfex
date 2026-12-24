@@ -165,11 +165,9 @@ pub fn fix(source : String, options : String) -> String
 pub fn resolve_config(request : String) -> String
 ```
 
-Phase 2 の時点で動くのは `lint`（3 ルール）だけ。`format` と `fix` は構文を確認して入力をそのまま返し、`resolveConfig` は既定値を返す。
-
 - `options`、`request` と戻り値は JSON 文字列とし、形式は「8. JS / TypeScript API」の型に対応させる。
 - 構文エラーは例外ではなく戻り値で表す。
-- 不正なオプションは `{"error": "..."}` で返し、Runtime Layer が `TypeError` に変換する。
+- 不正なオプションは `{"error": "..."}` で返し、Runtime Layer が `TypeError` に変換する。内部エラーは `{"internalError": "..."}` で返し、`Error` に変換する。
 - 各関数は状態を持たず、呼び出しごとにソースを解析する。呼び出し間で構文木を共有する API は初期段階では提供しない（16章）。
 - JSON のコストを計測し、問題になる場合だけ別形式を検討する。
 
@@ -329,7 +327,7 @@ type ConfigResult =
   | { status: "resolved"; config: ResolvedConfig }
   /** paths を読み込んで files に加え、再度呼び出す。 */
   | { status: "needs-files"; paths: string[] }
-  | { status: "error"; errors: { path: string; message: string; range?: Range }[] };
+  | { status: "error"; errors: { path: string; message: string }[] };
 
 interface Engine {
   readonly backend: "js" | "wasm";
@@ -345,7 +343,7 @@ declare function createEngine(options?: EngineOptions): Promise<Engine>;
 
 ### 整形・修正できない入力と例外
 
-- `lint`: 構文エラーがあっても、回復できた範囲の診断を返す。
+- `lint`: 構文エラーがあっても、回復できた範囲の診断を返す。回復後の構造は実際と異なりうるため、ルールの診断は最初の構文エラーより前だけとする。構文エラーは 20 件までとする。
 - `format` / `fix`: 構文エラーがあれば `ok: false` を返し、ソースを変更しない。
 - 未対応の方言: ソースを解析せず、`unsupported-dialect`（重大度は error、範囲は方言を示す記述）だけを返す。`lint` は `dialect: null` と `syntaxValid: false`、`format` / `fix` は `ok: false` とする。`dialect` で対応方言を明示した場合は、その方言で解析する。
 - `format` は LF、CRLF、混在の入力を受け付ける。`changed` は元の入力と最終出力の比較で決め、改行コードだけの変更も含む。診断位置は正規化前の入力が基準。
@@ -806,8 +804,11 @@ POSIX sh モードでの扱いは次の表のとおりとする。SH010 の対�
 
 ### ルールの補足
 
-- SH005: shebang の `-e`、または `cd` より前の最上位で無条件に実行される `set -e` / `set -o errexit` があれば報告しない。`cd` までに `set +e` / `set +o errexit` がある場合や、判断できない場合は報告する。
-- SH014: 範囲は、抑制されていない最初の CRLF とする。修正候補は 1 つで、抑制されていないすべての CRLF を LF に変換する編集を含む。すべて抑制されていれば報告しない。
+- SH001、SH002: `exit`、`return`、`shift` の引数と、`-eq` などの数値比較の被演算子は対象外とする。
+- SH011: 標準出力がパイプやコマンド置換につながる場合は、標準エラーだけを渡す意図とみなして報告しない。
+- SH013: `$HOME` と `$PWD` は対象外とする。`/`、`/*`、`/usr` などのシステムのディレクトリになりうる場合だけ報告する。`${dir:-}` のように、代替値も空になりうる展開を含む。
+- SH005: shebang の `-e`、または `cd` より前の最上位で無条件に実行される `set -e` / `set -o errexit` があれば報告しない。`cd` までに `set +e` / `set +o errexit` がある場合や、判断できない場合は報告する。errexit の効果がない `if` などの条件、`&&` / `||` の最後以外、`!` の内側でも報告する。Bash のコマンド置換は errexit を引き継がないため、その中に `set -e` があるか、`shopt -s inherit_errexit` がある場合だけ対象外とする。
+- SH014: 範囲は、抑制されていない最初の CRLF とする。修正候補は 1 つで、抑制されていないすべての CRLF を LF に変換する編集を含む。ただし、直前にも CR がある CRLF は、残った CR が LF と結合するため変換しない。すべて抑制されていれば報告しない。
 
 ### 自動修正の安全性
 
@@ -877,6 +878,13 @@ deploy() {
 }
 ```
 
+shfmt との主な違い：
+
+- 二重引用符、`${...}`、バッククォート、`${ cmd; }`、算術式、extglob の内側は整形しない。`$(...)` と `<(...)` は、引用符の外にある場合だけ内側も整形する。
+- 1 行に書かれた `a; b` や `if a; then b; fi` は分割しない。ブロックの内側に改行があれば、開始と終了のトークンをそれぞれ独立した行に置く。
+- `case` の最後の `;;` は補わない。
+- 前後に空白のない行継続には空白を加えない。
+
 ### 内容を変更しない部分
 
 引用文字列、heredoc の本文と終端（`<<-` の先頭タブを含む）、コメントの本文、Shebang は原文を保持する。`lf` 指定時は次節の改行コードの正規化だけを許可する。
@@ -928,7 +936,7 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
 
 ### 形式とファイル名
 
-- `shfex.json` または `shfex.jsonc`。同じディレクトリに両方あればエラー。
+- `shfex.json` または `shfex.jsonc`。同じディレクトリに両方あればエラー。どちらもコメントと末尾のカンマを認める。
 - JSON Schema を npm パッケージに同梱し、エディターでの補完と検証に使う。
 - 設定ファイルがなくても既定値で動作する。
 
@@ -1067,6 +1075,8 @@ run $(second)
 | unused-suppression | 何も抑制していないコメント | warning | safe（該当する対象の削除） |
 
 無効化されたルールと `format` への抑制は、未使用として報告しない。`syntaxValid` が false の場合は、解析できなかった範囲の診断が欠けている可能性があるため、`unused-suppression` を一切報告しない。これらの診断は抑制できない。
+
+次の行が `#!` で始まるコメントは、削除すると shebang が有効になり方言が変わりうるため、修正候補を付けない。
 
 ### その他
 
@@ -1224,20 +1234,19 @@ Phase 3 の設計で検討する点（`check` を実行してわかった問題�
 
 ### Phase 3: Linter / Formatter
 
-- [ ] Diagnostics の設計
-- [ ] Lint Rule Engine
-- [ ] 初期 Lint ルール 15 個（18章）
-- [ ] Formatter（19章）
-- [ ] 前半: `lineEnding: "lf"` を実装。`preserve` の安全性を検証するまでは、`lf` の明示指定がない CRLF 入力に限り、暫定的に `ok: false` と `format-unsupported-crlf` を返す
-- [ ] 後半: `preserve`（19章の保持規則）と混在改行の回帰テストを実装し、検証後に暫定診断を廃止
-- [ ] EditorConfig の `end_of_line` から `lineEnding` への変換規則
-- [ ] Auto Fix（safe / unsafe の区別を含む）
-- [ ] 設定の解釈と検証、`resolveConfig`（20章）
-- [ ] 抑制コメント（21章）
-- [ ] Golden Test の作成
-- [ ] Formatter の冪等性、AST の構造的等価性、CST 上の保持対象の検証
-- [ ] 修正の競合・収束・失敗時のテストと、safe な修正前後の実行結果の比較
-- [ ] JS / Wasm GC の性能再比較（既定の決定は Phase 4 と 5）
+- [x] Diagnostics の設計
+- [x] Lint Rule Engine
+- [x] 初期 Lint ルール 15 個（18章）
+- [x] Formatter（19章）
+- [x] `lineEnding` の `lf` と `preserve`（19章の保持規則）、混在改行の回帰テスト
+- [x] EditorConfig の `end_of_line` から `lineEnding` への変換規則
+- [x] Auto Fix（safe / unsafe の区別を含む）
+- [x] 設定の解釈と検証、`resolveConfig`（20章）
+- [x] 抑制コメント（21章）
+- [x] Golden Test の作成
+- [x] Formatter の冪等性、AST の構造的等価性、CST 上の保持対象の検証
+- [x] 修正の競合・収束・失敗時のテストと、safe な修正前後の実行結果の比較
+- [x] JS / Wasm GC の性能再比較（既定の決定は Phase 4 と 5）
 
 完了条件：
 
@@ -1245,9 +1254,26 @@ Phase 3 の設計で検討する点（`check` を実行してわかった問題�
 - OSS スクリプトでの検出結果を確認し、既知の誤検出を修正または文書化している。
 - 整形対象の OSS スクリプトが冪等性と等価性の検証をすべて通過し、整形できない入力は変更されない。
 - 明示指定の `lf` で CRLF・混在改行のテストに合格する。
-- `preserve` も同じテストに合格し、改行コードだけを理由に整形を拒否しない。ただし、これは `0.1.0` の公開条件とはしない。間に合わなければ暫定診断を残したまま Phase 4 に進み、制限を README に記載する。
+- `preserve` も同じテストに合格し、改行コードだけを理由に整形を拒否しない。
 - safe な自動修正後に構文エラーが発生せず、22章の実行結果の比較に合格する。
 - 競合する修正の選択が決定的で、未収束や内部エラーの際に部分的な修正結果を返さない。
+
+検証結果（2026-12-24）：
+
+- OSS 13 リポジトリの 2,897 本のうち構文エラーのないものすべてが、`preserve` と `lf` の両方で整形の等価性の判定と冪等性を満たし、safe と unsafe の修正も内部エラーなしで終わった。`npm run test:corpus` で再現できる。
+- 別の確認として、改行に CR を含まず整形で変わる約 2,200 本を関数で包み、Bash の `declare -f` の出力を整形前後で比較した。途中で見つかった 1 本の違い（`a=\` と改行の後に `$(...)` が続く入力の解析の誤り）を修正し、最終版では違いがない。
+- safe な修正の前後と、`preserve` で整形した CRLF のスクリプトの前後を Bash と dash で実行し、出力、終了コード、生成ファイルが一致した（`tests/compatibility/execution.test.ts`）。
+- Fuzz Test に整形（両モードの冪等性）と修正を加えた。最終版のコアで 3 つのシード（38〜40）、約 2.7 万入力を実行し、失敗はなかった。
+- 性能は[ベンチマーク結果](benchmarks/results/2026-12-24-phase3.md)を参照。
+
+OSS での検出結果と、既知の誤検出：
+
+- SH001（2,286 件）、SH002（167 件）、SH003（16 件）: `$opts` や `COMPREPLY=($(compgen ...))` のような意図した分割も報告する。構文だけでは区別できないため、抑制コメントか設定で対処する。
+- SH005（76 件）: `cd` の失敗が後続に影響しないと人が判断できる場合も報告する。
+- SH011（12 件）: `cmd 2>&1 >/dev/null` は、標準エラーだけを端末に残す意図でも書かれる。
+- SH006（128 件）、SH012（472 件）: バックスラッシュを含まない入力や、失敗しないコマンドでも報告する。
+- SH015（147 件）: 他のスクリプトから `source` で読み込むファイルも報告する。
+- 件数の多いルールは抜き出して確認した。SH004、SH007、SH009、SH010、SH013 では、確認した範囲で誤検出はなかった。SH008 の検出は 0 件で、SH014 はこのコーパスでは検出がない。
 
 ### Phase 4: npm / CLI
 

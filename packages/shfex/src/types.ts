@@ -102,7 +102,7 @@ export type ConfigResult =
   | { status: "resolved"; config: ResolvedConfig }
   /** paths を読み込んで files に加え、再度呼び出す。 */
   | { status: "needs-files"; paths: string[] }
-  | { status: "error"; errors: { path: string; message: string; range?: Range }[] };
+  | { status: "error"; errors: { path: string; message: string }[] };
 
 export interface Engine {
   readonly backend: "js" | "wasm";

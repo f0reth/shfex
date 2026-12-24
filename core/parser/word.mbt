@@ -497,7 +497,7 @@ fn Parser::assignment(self : Parser) -> Bool {
     self.array()
     extended = true
   } else {
-    ignore(self.word(WordPart))
+    self.assignment_value()
   }
   if extended {
     self.extension("this assignment", start)
@@ -597,6 +597,19 @@ fn Parser::array_element(self : Parser) -> Unit {
     return
   }
   self.push(AssignmentOperator, end)
-  ignore(self.word(WordPart))
+  self.assignment_value()
   ignore(self.wrap(checkpoint, Assignment))
+}
+
+///|
+/// 代入の演算子に続く値。演算子の直後の行継続の後に続く単語も含む。
+fn Parser::assignment_value(self : Parser) -> Unit {
+  let next = self.after_continuations(self.peek(WordPart), WordPart)
+  if is_word_part(next.kind) {
+    let checkpoint = self.checkpoint()
+    while self.offset < next.start {
+      self.bump(self.peek(WordPart))
+    }
+    self.word_rest(checkpoint)
+  }
 }

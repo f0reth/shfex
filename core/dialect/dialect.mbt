@@ -10,14 +10,30 @@ pub(all) enum Detected {
 }
 
 ///|
-/// `# shellcheck shell=...`、shebang の順に判定し、どちらもなければ Bash とする。
+/// `# shellcheck shell=...`、shebang の順に判定する。どちらもなければ None で、既定の方言を使う。
 ///
 /// 拡張子で決まるのは `.bash` だけで、既定の方言と同じ結果になるため参照しない。
-pub fn detect(source : String) -> Detected {
-  match directive(source) {
-    Some(detected) => detected
-    None => shebang(source).unwrap_or(Supported(Bash))
+pub fn detect(source : String) -> Detected? {
+  if directive(source) is Some(detected) {
+    return Some(detected)
   }
+  shell_name(source).map(name => classify(source, name.0, name.1))
+}
+
+///|
+/// shebang でシェルに渡すオプション。
+pub fn shebang_options(source : String) -> Array[StringView] {
+  let options = []
+  if shell_name(source) is Some((_, end)) {
+    let limit = line_end(source, 0)
+    let mut offset = end
+    while next_word(source, offset, limit) is Some((start, end)) {
+      guard source[start:end].has_prefix("-") else { break }
+      options.push(source[start:end])
+      offset = end
+    }
+  }
+  options
 }
 
 ///|
@@ -82,7 +98,8 @@ fn directive(source : String) -> Detected? {
 }
 
 ///|
-fn shebang(source : String) -> Detected? {
+/// shebang にあるシェルの名前の範囲。
+fn shell_name(source : String) -> (Int32, Int32)? {
   guard source.has_prefix("#!") else { return None }
   let limit = line_end(source, 0)
   let mut offset = 2
@@ -99,7 +116,7 @@ fn shebang(source : String) -> Detected? {
       continue
     }
     let name = basename(source, start, end)
-    shell = Some(classify(source, name, end))
+    shell = Some((name, end))
     guard source[name:end] is ("env" | "busybox") else { break }
   }
   shell

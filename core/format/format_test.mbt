@@ -1,0 +1,260 @@
+///|
+/// 整形結果。もう一度整形しても変わらないことも確認する。
+fn format(
+  source : String,
+  dialect~ : @syntax.Dialect = Bash,
+  indent~ : String = "\t",
+  lf~ : Bool = false,
+) -> String raise {
+  let options : @format.Options = { dialect, indent, converts_to_lf: lf, }
+  let once = source => {
+    @format.format(source, @parser.parse(source, dialect), options)
+  }
+  let output = once(source)
+  assert_eq(once(output), output, msg="not idempotent: \{output}")
+  output
+}
+
+///|
+fn check(cases : Map[String, String]) -> Unit raise {
+  for source, expected in cases {
+    assert_eq(format(source), expected, msg=source)
+  }
+}
+
+///|
+test "the example in the plan" {
+  let expected =
+    #|deploy() {
+    #|	if [ -f "$config" ]; then
+    #|		case "$mode" in
+    #|		fast) run --fast ;;
+    #|		*)
+    #|			prepare
+    #|			run
+    #|			;;
+    #|		esac
+    #|	fi
+    #|}
+    #|
+  let source =
+    #|deploy ()
+    #|{
+    #|  if [ -f "$config"  ]
+    #|  then
+    #|      case "$mode"
+    #|      in
+    #|        fast) run   --fast;;
+    #|        *) prepare
+    #|           run ;;
+    #|      esac
+    #|  fi
+    #|}
+  assert_eq(format(source), expected)
+  assert_eq(
+    format(source, indent="  "),
+    expected.replace_all(old="\t", new="  "),
+  )
+}
+
+///|
+test "spaces and separators" {
+  check({
+    "": "",
+    "\n\n": "",
+    " a  b\t c  ;  d;\n": "a b c; d\n",
+    "a&b&": "a & b &\n",
+    "a\\ \nb\\": "a\\ \nb\\",
+    "a\n\n\n\nb\n\n": "a\n\nb\n",
+    "\n\n\na": "\na\n",
+    "( a;b )": "(a; b)\n",
+    "( (a);b)": "( (a); b)\n",
+    "(a&)": "(a &)\n",
+    "{ a;b&}": "{ a; b & }\n",
+    "!  a|b": "! a | b\n",
+    "a=1  b=(  c   d ) e": "a=1 b=(c d) e\n",
+    "((  a+b ))  >c": "((  a+b )) >c\n",
+    "[[  a   ==  b&&!  c ]]": "[[ a == b&&! c ]]\n",
+    "coproc   a  b": "coproc a b\n",
+  })
+}
+
+///|
+test "redirects" {
+  check({
+    "a  >  b 2> c<d": "a >b 2>c <d\n",
+    "a 2>& 1 &>  b": "a 2>&1 &>b\n",
+    "a <  <(b  c) >  >(d)": "a < <(b c) > >(d)\n",
+    "a <<<  \"b\"": "a <<<\"b\"\n",
+    "a << -b\n-b": "a << -b\n-b\n",
+    "{ a; }>b": "{ a; } >b\n",
+    "a2>b": "a2 >b\n",
+    "a 2\\\n>b": "a 2\\\n>b\n",
+  })
+}
+
+///|
+test "compound commands" {
+  check({
+    "if a;then b;elif c;then d;else e;fi": "if a; then b; elif c; then d; else e; fi\n",
+    "if a\nthen b\nelse\nc;fi": "if a; then\n\tb\nelse\n\tc\nfi\n",
+    "if a\nb\nthen c;fi": "if\n\ta\n\tb\nthen c; fi\n",
+    "if a&then b;fi": "if a & then b; fi\n",
+    "while a\ndo\nb\ndone  <c": "while a; do\n\tb\ndone <c\n",
+    "until a;do b;done": "until a; do b; done\n",
+    "for x\nin a  b\ndo c;done": "for x in a b; do c; done\n",
+    "for x do a;done": "for x; do a; done\n",
+    "for x in a \\\n b;{ c;}": "for x in a \\\n\tb; { c; }\n",
+    "for((a;b;c))\ndo d;done": "for ((a;b;c)); do d; done\n",
+    "for ((;;)){ a;}": "for ((;;)) { a; }\n",
+    "select x in a;do b;done": "select x in a; do b; done\n",
+    "function  f\n{ a;}": "function f { a; }\n",
+    "f  ( ) (a)": "f() (a)\n",
+    "$ () { a;}": "$ () { a; }\n",
+    "{ a\nb;}": "{\n\ta\n\tb\n}\n",
+    "{ a &&\nb;}": "{ a &&\n\tb; }\n",
+  })
+}
+
+///|
+test "case" {
+  check({
+    "case a in b)c;;esac": "case a in b) c ;; esac\n",
+    "case a in b)c;esac": "case a in b) c; esac\n",
+    "case a in b)(c\n)esac": "case a in\nb)\n\t(\n\t\tc\n\t)\nesac\n",
+    "case a in b)esac": "case a in b) esac\n",
+    "case a in\n(b|c)d;;\ne);&\n# f\nesac": "case a in\n(b | c) d ;;\ne) ;&\n# f\nesac\n",
+    "case a in b)c;;\nd)e\nesac": "case a in\nb) c ;;\nd) e\nesac\n",
+    "case a in\nb) if c;then\nd;fi;;\nesac": "case a in\nb)\n\tif c; then\n\t\td\n\tfi\n\t;;\nesac\n",
+    "case a in\nb) cat <<A;;\nc\nA\nesac": "case a in\nb) cat <<A ;;\nc\nA\nesac\n",
+  })
+}
+
+///|
+test "chains" {
+  check({
+    "a|b&&c||d": "a | b && c || d\n",
+    "a \\\n| b \\\n|| c": "a |\n\tb ||\n\tc\n",
+    "a &&\n\nb |\nc": "a &&\n\n\tb |\n\tc\n",
+    "a && \\\nb": "a &&\n\tb\n",
+    "a && # b\n# c\nd": "a && # b\n\t# c\n\td\n",
+    "a |\nwhile b;do\nc;done": "a |\n\twhile b; do\n\t\tc\n\tdone\n",
+    "a && {\nb\n} || c": "a && {\n\tb\n} || c\n",
+    "a b \\\n  c \\\n d": "a b \\\n\tc \\\n\td\n",
+    // 演算子を移すと、次の行が heredoc の本文になってしまう。
+    "a <<A \\\n&& b\nA\n": "a <<A \\\n\t&& b\nA\n",
+  })
+}
+
+///|
+test "command substitutions are formatted outside of quotes" {
+  check({
+    "a=$( b  c )": "a=$(b c)\n",
+    "a=$((b); c)": "a=$( (b); c)\n",
+    "a=$(b\nc )": "a=$(\n\tb\n\tc\n)\n",
+    "a \"$( b  c )\" `d  e` $((  f )) ${g:-$( h )}": "a \"$( b  c )\" `d  e` $((  f )) ${g:-$( h )}\n",
+    "a=$(cat <<A\n b\nA\n)": "a=$(\n\tcat <<A\n b\nA\n)\n",
+    "a=\\\n$(b)": "a=\\\n$(b)\n",
+  })
+}
+
+///|
+test "arrays and conditions keep their line breaks" {
+  check({
+    "a=(\n1   2\n  3 # c\n)": "a=(\n\t1 2\n\t3 # c\n)\n",
+    "[[ a &&\nb ]]": "[[ a &&\n\tb ]]\n",
+    "[[ a =~ (b  c)$ ]]": "[[ a =~ (b  c)$ ]]\n",
+  })
+}
+
+///|
+test "comments" {
+  check({
+    "#!/bin/sh\n  #a \n b#c   #d ": "#!/bin/sh\n#a \nb#c #d \n",
+    " #!/bin/sh\n": " #!/bin/sh\n",
+    "{ # a\nb;# c\n# d\n}": "{ # a\n\tb # c\n\t# d\n}\n",
+    "if a # b\nthen c;fi": "if a # b\nthen c; fi\n",
+    "!;# a": "! # a\n",
+    "for x in a; # b\ndo c;done": "for x in a # b\ndo c; done\n",
+  })
+}
+
+///|
+test "heredocs are kept as they are" {
+  check({
+    "cat  <<A;b\n  $( c  d ) \nA\ne": "cat <<A; b\n  $( c  d ) \nA\ne\n",
+    "if a;then\n cat  <<-A\n\t  b\n\t\tA\nfi": "if a; then\n\tcat <<-A\n\t  b\n\t\tA\nfi\n",
+    // 閉じていない heredoc では、改行を加えると本文が変わる。
+    "cat <<A": "cat <<A",
+    "cat <<A\nb": "cat <<A\nb",
+    "cat <<A\nb\nA": "cat <<A\nb\nA\n",
+  })
+}
+
+///|
+test "format suppressions keep the original text" {
+  check({
+    "{\n  # shfex-ignore format\n  a   b   ; c  d  # e\n  f   g\n}": "{\n\t# shfex-ignore format\n  a   b   ; c  d  # e\n\tf g\n}\n",
+    "# shfex-ignore-start format\n a  b\n\n\n  # c\n# shfex-ignore-end format\nd  e": "# shfex-ignore-start format\n a  b\n\n\n  # c\n# shfex-ignore-end format\nd e\n",
+    "a  b # shfex-ignore-file format\n": "a b # shfex-ignore-file format\n",
+    "# shfex-ignore-file format\na  b": "# shfex-ignore-file format\na  b",
+    // 改行のない最後の行。
+    "# shfex-ignore format\na  b # c": "# shfex-ignore format\na  b # c\n",
+    "# shfex-ignore format\na  b ;  ": "# shfex-ignore format\na  b ;  \n",
+    "# shfex-ignore format\ncat  <<A;  b\n c\nA\nd  e": "# shfex-ignore format\ncat  <<A;  b\n c\nA\nd e\n",
+  })
+}
+
+///|
+test "lines with a trailing suppression keep their contents" {
+  check({
+    "if $a\nthen # shfex-ignore SH001\nb;fi": "if $a\nthen # shfex-ignore SH001\n\tb\nfi\n",
+    "a $b \\\n&& c # shfex-ignore SH001": "a $b \\\n\t&& c # shfex-ignore SH001\n",
+  })
+}
+
+///|
+test "constructs reported by SH010 are not hidden" {
+  for
+    command in [
+      "a", "{ a; }", "(a)", "if a; then b; fi", "while a; do b; done", "for x in a; do b; done",
+      "case a in b) ;; esac", "((a))", "[[ a ]]",
+    ] {
+    let source = "\{command} >&1>b\n"
+    assert_eq(format(source, dialect=Posix), source)
+  }
+  assert_eq(format("a &>b", dialect=Posix), "a &>b\n")
+}
+
+///|
+test "preserve keeps the text around CRLF" {
+  check({
+    // CR を文字とみなすシェルでは、直前の空白と `;` を除くと結果が変わる。
+    "a  b >c \r\nd ;\r\n": "a b >c \r\nd ;\r\n",
+    "a  \\\r\n   b\r\n": "a  \\\r\n\tb\r\n",
+    "a  \\\r\n": "a  \\\r\n",
+    "a\r\nb": "a\r\nb",
+    "a\r\n\r\n\r\nb\n": "a\r\n\r\nb\n",
+    "if a\r\nthen\r\nb\r\nfi\r\n": "if a; then\r\n\tb\r\nfi\r\n",
+    // 新しい改行は、直前の改行コードに合わせる。
+    "{ a\r\nb; }\nc": "{\r\n\ta\r\n\tb\r\n}\nc\n",
+    "a 'b\r\nc' \\\r\n d\r\n": "a 'b\r\nc' \\\r\n\td\r\n",
+    "cat <<A\r\n b\r\nA\r\n": "cat <<A\r\n b\r\nA\r\n",
+    // 単独の CR。
+    "a\r \nb\r": "a\r \nb\r",
+  })
+}
+
+///|
+test "lf converts everything except for the suppressed ranges" {
+  for
+    source, expected in {
+      "a  b ;\r\nc": "a b\nc\n",
+      "a 'b\r\nc' \\\r\n d\r\n": "a 'b\nc' \\\n\td\n",
+      "cat <<A\r\n b\r\nA\r\n": "cat <<A\n b\nA\n",
+      "a\rb\r\n": "a\rb\n",
+      "# shfex-ignore format\r\na=(\r\n1  2\r\n)\r\nb\r\n": "# shfex-ignore format\na=(\r\n1  2\r\n)\r\nb\n",
+    } {
+    assert_eq(format(source, lf=true), expected, msg=source)
+  }
+}

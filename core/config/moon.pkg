@@ -1,0 +1,4 @@
+import {
+  "f0reth/shfex/diagnostic",
+  "moonbitlang/core/json",
+}

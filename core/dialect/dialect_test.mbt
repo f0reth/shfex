@@ -1,9 +1,10 @@
 ///|
 fn detected(source : String) -> String {
   match @dialect.detect(source) {
-    Supported(Posix) => "posix"
-    Supported(Bash) => "bash"
-    Unsupported(start, end) => "unsupported \{source[start:end]}"
+    None => "default"
+    Some(Supported(Posix)) => "posix"
+    Some(Supported(Bash)) => "bash"
+    Some(Unsupported(start, end)) => "unsupported \{source[start:end]}"
   }
 }
 
@@ -11,9 +12,9 @@ fn detected(source : String) -> String {
 test "shebang" {
   for
     source, expected in {
-      "": "bash",
-      "echo": "bash",
-      "#!\n": "bash",
+      "": "default",
+      "echo": "default",
+      "#!\n": "default",
       "#!/bin/sh": "posix",
       "#!/bin/sh -e\n": "posix",
       "#! /usr/bin/dash\r\n": "posix",
@@ -27,7 +28,7 @@ test "shebang" {
       "#!/usr/bin/env -Ssh -e\n": "posix",
       "#!/bin/zsh\n": "unsupported zsh",
       "#!/usr/bin/env python3\n": "unsupported python3",
-      " #!/bin/sh\n": "bash",
+      " #!/bin/sh\n": "default",
     } {
     assert_eq(detected(source), expected)
   }
@@ -41,9 +42,22 @@ test "a leading shellcheck directive wins over the shebang" {
       "#!/bin/bash\n\n# comment\n# shellcheck disable=SC1 shell=dash\r\necho": "posix",
       "#!/bin/sh\n# shellcheck shell=ksh\n": "unsupported ksh",
       "#!/bin/sh\n# shellcheck shell=\n": "unsupported ",
-      "echo\n# shellcheck shell=sh\n": "bash",
-      "# shellcheck disable=SC1\n": "bash",
+      "echo\n# shellcheck shell=sh\n": "default",
+      "# shellcheck disable=SC1\n": "default",
     } {
     assert_eq(detected(source), expected)
+  }
+}
+
+///|
+test "options passed to the shell in the shebang" {
+  for
+    source, expected in {
+      "#!/bin/sh": "",
+      "#!/bin/bash -eu\n-x": "-eu",
+      "#!/usr/bin/env -S bash -e -u\r\n": "-e -u",
+      "# shellcheck shell=sh -e": "",
+    } {
+    assert_eq(@dialect.shebang_options(source).join(" "), expected)
   }
 }

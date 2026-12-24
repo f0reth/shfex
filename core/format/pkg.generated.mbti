@@ -1,0 +1,26 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/format"
+
+import {
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
+}
+
+// Values
+pub fn format(String, @parser.Parsed, Options) -> String raise
+
+// Errors
+pub(all) suberror ConversionError {
+  ConversionError(Array[@parser.SyntaxError])
+}
+
+// Types and methods
+pub(all) struct Options {
+  dialect : @syntax.Dialect
+  indent : String
+  converts_to_lf : Bool
+}
+
+// Type aliases
+
+// Traits

@@ -3,7 +3,7 @@
 /// 単独の下位サロゲートがあると異常終了する。JS の文字列には単独のサロゲートも含まれうる。
 
 ///|
-fn to_json_text(value : Json) -> String {
+pub fn to_json_text(value : Json) -> String {
   let output = StringBuilder()
   write_json(output, value)
   output.to_string()

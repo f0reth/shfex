@@ -2,7 +2,7 @@
 test "lint resolves the dialect" {
   for
     source, dialect in {
-      "echo hi": "bash",
+      "": "bash",
       "#!/bin/sh\n": "posix",
       "#!/bin/sh\n# shellcheck shell=bash\n": "bash",
     } {
@@ -33,84 +33,91 @@ test "unsupported dialects are not parsed" {
 
 ///|
 test "syntax errors and lint results are sorted by position" {
-  json_inspect(@json.parse(@api.lint("echo $a\r\n`b`;; $c", "{}")), content={
-    "dialect": "bash",
-    "syntaxValid": false,
-    "diagnostics": [
-      {
-        "code": "SH001",
-        "message": "`$a` is unquoted and undergoes word splitting and globbing",
-        "severity": "warning",
-        "range": {
-          "start": { "line": 0, "character": 5 },
-          "end": { "line": 0, "character": 7 },
-        },
-        "fixes": [
-          {
-            "title": "Quote the variable",
-            "safety": "unsafe",
-            "edits": [
-              {
-                "range": {
-                  "start": { "line": 0, "character": 5 },
-                  "end": { "line": 0, "character": 5 },
-                },
-                "newText": "\"",
-              },
-              {
-                "range": {
-                  "start": { "line": 0, "character": 7 },
-                  "end": { "line": 0, "character": 7 },
-                },
-                "newText": "\"",
-              },
-            ],
+  json_inspect(
+    @json.parse(
+      @api.lint(
+        "#!/bin/bash\necho $a\r\n`b` ;; $c", "{\"rules\":{\"ignore\":[\"SH014\"]}}",
+      ),
+    ),
+    content={
+      "dialect": "bash",
+      "syntaxValid": false,
+      "diagnostics": [
+        {
+          "code": "SH001",
+          "message": "`$a` is unquoted and undergoes word splitting and globbing",
+          "severity": "warning",
+          "range": {
+            "start": { "line": 1, "character": 5 },
+            "end": { "line": 1, "character": 7 },
           },
-        ],
-      },
-      {
-        "code": "SH004",
-        "message": "backticks are a legacy form of command substitution; use `$(...)`",
-        "severity": "info",
-        "range": {
-          "start": { "line": 1, "character": 0 },
-          "end": { "line": 1, "character": 3 },
+          "fixes": [
+            {
+              "title": "Quote the variable",
+              "safety": "unsafe",
+              "edits": [
+                {
+                  "range": {
+                    "start": { "line": 1, "character": 5 },
+                    "end": { "line": 1, "character": 5 },
+                  },
+                  "newText": "\"",
+                },
+                {
+                  "range": {
+                    "start": { "line": 1, "character": 7 },
+                    "end": { "line": 1, "character": 7 },
+                  },
+                  "newText": "\"",
+                },
+              ],
+            },
+          ],
         },
-        "fixes": [
-          {
-            "title": "Replace the backticks with `$(...)`",
-            "safety": "safe",
-            "edits": [
-              {
-                "range": {
-                  "start": { "line": 1, "character": 0 },
-                  "end": { "line": 1, "character": 1 },
-                },
-                "newText": "$(",
-              },
-              {
-                "range": {
-                  "start": { "line": 1, "character": 2 },
-                  "end": { "line": 1, "character": 3 },
-                },
-                "newText": ")",
-              },
-            ],
+        {
+          "code": "SH004",
+          "message": "backticks are a legacy form of command substitution; use `$(...)`",
+          "severity": "info",
+          "range": {
+            "start": { "line": 2, "character": 0 },
+            "end": { "line": 2, "character": 3 },
           },
-        ],
-      },
-      {
-        "code": "syntax-error",
-        "message": "unexpected `;;`",
-        "severity": "error",
-        "range": {
-          "start": { "line": 1, "character": 3 },
-          "end": { "line": 1, "character": 5 },
+          "fixes": [
+            {
+              "title": "Replace the backticks with `$(...)`",
+              "safety": "safe",
+              "edits": [
+                {
+                  "range": {
+                    "start": { "line": 2, "character": 0 },
+                    "end": { "line": 2, "character": 1 },
+                  },
+                  "newText": "$(",
+                },
+                {
+                  "range": {
+                    "start": { "line": 2, "character": 2 },
+                    "end": { "line": 2, "character": 3 },
+                  },
+                  "newText": ")",
+                },
+              ],
+            },
+          ],
         },
-        "fixes": [],
-      },
-    ],
-  })
+        {
+          "code": "syntax-error",
+          "message": "unexpected `;;`",
+          "severity": "error",
+          "range": {
+            "start": { "line": 2, "character": 4 },
+            "end": { "line": 2, "character": 6 },
+          },
+          "fixes": [],
+        },
+      ],
+    },
+  )
   json_inspect(@json.parse(@api.format("echo $a; fi", "{}")), content={
     "ok": false,
     "diagnostics": [
@@ -145,14 +152,66 @@ test "rules are selected and ignored" {
 }
 
 ///|
-test "format and fix return the source unchanged" {
+test "format" {
   assert_eq(
-    @api.format("echo \"é\"\n", "{}"),
-    "{\"ok\":true,\"output\":\"echo \\\"é\\\"\\n\",\"changed\":false}",
+    @api.format("echo  \"é\"", "{}"),
+    "{\"ok\":true,\"output\":\"echo \\\"é\\\"\\n\",\"changed\":true}",
+  )
+  for
+    options, output in {
+      "{}": "{\\r\\n\\ta\\r\\n}\\r\\n",
+      "{\"indentStyle\":\"space\"}": "{\\r\\n  a\\r\\n}\\r\\n",
+      "{\"indentStyle\":\"space\",\"indentWidth\":4,\"lineEnding\":\"lf\"}": "{\\n    a\\n}\\n",
+    } {
+    assert_eq(
+      @api.format("{\r\na\r\n}\r\n", options),
+      "{\"ok\":true,\"output\":\"\{output}\",\"changed\":true}",
+    )
+  }
+  // 改行コードだけの変更も含む。
+  assert_eq(
+    @api.format("a\r\n", "{\"lineEnding\":\"lf\"}"),
+    "{\"ok\":true,\"output\":\"a\\n\",\"changed\":true}",
   )
   assert_eq(
-    @api.fix("echo\r\n", "{}"),
-    "{\"ok\":true,\"output\":\"echo\\r\\n\",\"appliedCount\":0,\"remaining\":[]}",
+    @api.format("a\r\n", "{}"),
+    "{\"ok\":true,\"output\":\"a\\r\\n\",\"changed\":false}",
+  )
+}
+
+///|
+test "fix" {
+  let source = "#!/bin/sh\r\n[ $a == `b` ]\r\n"
+  let result = options => {
+    guard @json.parse(@api.fix(source, options))
+      is Object(
+        {
+          "ok": True,
+          "output": String(output),
+          "appliedCount": Number(count, ..),
+          "remaining": Array(remaining),
+          ..
+        },
+      ) else {
+      fail("fix must succeed")
+    }
+    let codes = remaining.map(diagnostic => {
+      guard diagnostic is Object({ "code": String(code), .. }) else {
+        fail("a code is expected")
+      }
+      code
+    })
+    "\{output} \{count} \{codes.join(" ")}"
+  }
+  assert_eq(result("{}"), "#!/bin/sh\r\n[ $a = $(b) ]\r\n 2 SH014 SH001 SH002")
+  assert_eq(
+    result("{\"unsafeFixes\":true}"),
+    "#!/bin/sh\n[ \"$a\" = \"$(b)\" ]\n 5 ",
+  )
+  // 無効なルールと抑制された診断は修正しない。
+  assert_eq(
+    result("{\"unsafeFixes\":true,\"rules\":{\"select\":[\"SH009\"]}}"),
+    "#!/bin/sh\r\n[ $a = `b` ]\r\n 1 ",
   )
 }
 
@@ -183,6 +242,7 @@ test "options are validated against the public types" {
       "{\"rules\":[]}": "rules must be an object",
       "{\"rules\":{\"select\":2}}": "rules.select must be an array of strings",
       "{\"rules\":{\"ignore\":[\"SH001\",1]}}": "rules.ignore must be an array of strings",
+      "{\"rules\":{\"select\":[\"SH999\"]}}": "rules.select contains an unknown rule: \"SH999\"",
     } {
     assert_eq(@api.lint("", options), error(message))
     assert_eq(@api.fix("", options), error(message))
@@ -236,8 +296,24 @@ test "valid options and config requests are accepted" {
   )
   assert_eq(
     @api.resolve_config(
-      "{\"target\":\"/a.sh\",\"configPath\":\"/b\",\"editorConfigPaths\":[\"/c\"],\"files\":{\"/b\":\"{}\",\"/c\":null},\"overrides\":\{values},\"editorDefaults\":\{values}}",
+      "{\"target\":\"/a.sh\",\"files\":{\"/b\":null},\"overrides\":\{values},\"editorDefaults\":{}}",
     ),
-    @api.resolve_config("{\"target\":\"/a.sh\",\"files\":{}}"),
+    "{\"status\":\"resolved\",\"config\":{\"dialect\":\"posix\",\"rules\":\{rules},\"format\":{\{format}},\"included\":false,\"excluded\":{\"lint\":false,\"format\":false},\"respectGitignore\":true}}",
+  )
+}
+
+///|
+test "config results" {
+  assert_eq(
+    @api.resolve_config(
+      "{\"target\":\"/a.sh\",\"files\":{},\"configPath\":\"/b\"}",
+    ),
+    "{\"status\":\"needs-files\",\"paths\":[\"/b\"]}",
+  )
+  assert_eq(
+    @api.resolve_config(
+      "{\"target\":\"/a.sh\",\"files\":{\"/b\":null},\"configPath\":\"/b\"}",
+    ),
+    "{\"status\":\"error\",\"errors\":[{\"path\":\"/b\",\"message\":\"the configuration file does not exist\"}]}",
   )
 }

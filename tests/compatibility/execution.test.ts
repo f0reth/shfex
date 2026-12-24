@@ -1,0 +1,114 @@
+// 変換の前後のスクリプトを実行し、結果を比較する。ここにあるレビュー済みのスクリプトだけを実行する。
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createEngine } from "shfex";
+import { describe, expect, test } from "vitest";
+import { hasShells, SHELLS } from "./shells.mjs";
+
+type Shell = (typeof SHELLS)[number];
+const engine = await createEngine();
+
+/** 新しい一時ディレクトリで実行した結果。 */
+function execute(shell: Shell, source: string) {
+  const cwd = mkdtempSync(join(tmpdir(), "shfex-"));
+  try {
+    writeFileSync(join(cwd, "script"), source);
+    const { status, stdout, stderr } = spawnSync(shell, ["script", "one", "two words"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    const files = readdirSync(cwd)
+      .filter((name) => name !== "script")
+      .sort()
+      .map((name) => [name, readFileSync(join(cwd, name), "utf8")]);
+    return { status, stdout, stderr, files };
+  } finally {
+    rmSync(cwd, { recursive: true });
+  }
+}
+
+const dialectOf = (shell: Shell) => (shell === "bash" ? "bash" : "posix");
+
+/** safe な修正だけを適用した結果。 */
+function fix(shell: Shell, source: string) {
+  const result = engine.fix(source, { dialect: dialectOf(shell) });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.appliedCount).toBeGreaterThan(0);
+  return result.output;
+}
+
+function format(shell: Shell, source: string, lineEnding: "preserve" | "lf" = "preserve") {
+  const result = engine.format(source, { dialect: dialectOf(shell), lineEnding });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.changed).toBe(true);
+  return result.output;
+}
+
+describe.skipIf(!hasShells()).each(SHELLS)("%s", { timeout: 60_000 }, (shell) => {
+  test.each([
+    ["words", "a=`echo 'x  y'`; echo $a \"`echo 'p  q'`\" b`echo c`d \"$`echo x`\"\n"],
+    ["nesting", "echo `echo \"$1\" | tr o 0` \"$(echo `echo $2`)\"\n"],
+    ["status", "a=`exit 3`; echo $?; `echo echo` `echo hi; exit 4`; echo $? `false` $?\n"],
+    ["contexts", "for i in `echo 1 2`; do case `echo $i` in 1) echo one;; esac; done >`echo out`\n"],
+    ["heredoc", "cat <<A >out\n`echo a` $x`echo b`c\nA\n"],
+    ["errors", "echo `echo a >&2; no-such-command`; exit `echo 5`\n"],
+    ["escaped spaces", "echo foo\\  # shfex-ignore SH001\necho bar\n"],
+    ["suppressions", "# shfex-ignore SH001\necho a # shfex-ignore SH004\n# shfex-ignore-file x\nexit 2\n"],
+  ])("safe fixes keep the behavior: %s", (_name, source) => {
+    expect(execute(shell, fix(shell, source))).toEqual(execute(shell, source));
+  });
+
+  test("formatting keeps the behavior", () => {
+    const source = `f ( )
+{
+  if [ "$1" = one ] ; then echo  yes >  out
+  else  echo no 2>& 1 ; fi
+  for x in "$@" ; do
+     case $x in one|two) echo  "1  $x";; *) printf '%s\\n'   "$x"
+       echo \\  end ;; esac
+  done | sort |
+  cat
+}
+f  "$@"   &&  echo ok \\
+  || echo ng
+( cd / ; pwd ) ; a=$( echo  b
+echo c )
+echo "$a" ; cat  <<-A | tr a b ; echo   $?
+	a  a
+	A
+! false ; { echo x ; exit 7 ; }`;
+    expect(execute(shell, format(shell, source))).toEqual(execute(shell, source));
+  });
+
+  // シェルは CR を直前の単語の一部として扱う。19章のとおり、単純なコマンドだけを対象とする。
+  test.each([
+    ["spaces before CRLF", "echo   hi   >out \r\necho  a  >b\r\n"],
+    ["semicolons before CRLF", "echo  hi ;\r\necho  a;\r\n  echo b\r\n"],
+    ["continuations", "echo  a \\\r\n  b\r\n  echo c   d \\\r\n"],
+    ["no final newline", "echo  a\r\n  printf  '%s'  b"],
+    ["a final CR", "echo  a\r\n  printf  '%s'  b\r"],
+    ["mixed", "echo  a\r\n  echo b\n\n\ncat  <<A\r\nx\r\nA\r\n"],
+    ["quotes", "echo  'a \r\n b' \"c \r\n\" >out\r\n"],
+  ])("preserve keeps the behavior of CRLF scripts: %s", (_name, source) => {
+    expect(execute(shell, format(shell, source))).toEqual(execute(shell, source));
+  });
+
+  test("lf makes a CRLF script work", () => {
+    const source = "if true\r\nthen  echo a >out\r\nfi\r\n";
+    expect(execute(shell, format(shell, source, "lf"))).toEqual({
+      status: 0,
+      stdout: "",
+      stderr: "",
+      files: [["out", "a\n"]],
+    });
+  });
+});
+
+// 元の `==` は POSIX で定義されず dash では失敗するため、修正後の結果を指定する。
+test.skipIf(!hasShells()).each(SHELLS)("SH009 is fixed to work in %s", (shell) => {
+  const { output } = engine.fix('#!/bin/sh\n[ "$1" == one ] && echo yes\n') as { output: string };
+  expect(execute(shell, output)).toEqual({ status: 0, stdout: "yes\n", stderr: "", files: [] });
+});

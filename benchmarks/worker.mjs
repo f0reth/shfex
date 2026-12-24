@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { loadBench } from "./backend.mjs";
-import { fixtures } from "./fixtures.mjs";
+import { fixtures, unformatted } from "./fixtures.mjs";
 
 const WARMUP_MS = 200;
 const MEASURE_MS = 350;
@@ -23,14 +23,15 @@ async function loadWorkload(backend, workload) {
   }
   const { createEngine } = await import("../packages/shfex/dist/node.js");
   const engine = await createEngine({ backend });
-  return workload === "engine.lint"
-    ? (source) => engine.lint(source).diagnostics.length
-    : (source) => engine.format(source).output;
+  if (workload === "engine.lint") return (source) => engine.lint(source).diagnostics.length;
+  return workload === "engine.format"
+    ? (source) => engine.format(source).output
+    : (source) => engine.fix(source, { unsafeFixes: true }).output;
 }
 
 async function warm(backend, workload, fixture) {
   const run = await loadWorkload(backend, workload);
-  const source = fixtures[fixture]();
+  const source = { ...fixtures, ...unformatted }[fixture]();
   const expected = run(source);
 
   // 呼び出しが最適化で省略されないよう、直近の結果を保持して最後に検証する。

@@ -1,0 +1,36 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/suppression"
+
+import {
+  "f0reth/shfex/diagnostic",
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
+}
+
+// Values
+pub fn analyze(String, @parser.Parsed) -> Suppressions
+
+// Errors
+
+// Types and methods
+pub(all) struct Directive {
+  comments : Array[@syntax.Token]
+  removals : Array[(Int32, Int32)]
+  targets : Array[String]
+  ranges : Array[(Int32, Int32)]
+  is_standalone : Bool
+  used : Array[String]
+}
+
+pub(all) struct Suppressions {
+  directives : Array[Directive]
+  problems : Array[@diagnostic.Diagnostic]
+  raw_regions : Array[(Int32, Int32)]
+  is_raw_file : Bool
+}
+pub fn Suppressions::covers(Self, String, Int32) -> Bool
+pub fn Suppressions::unused(Self, String, (String) -> Bool) -> Array[@diagnostic.Diagnostic]
+
+// Type aliases
+
+// Traits

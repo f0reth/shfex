@@ -1,4 +1,7 @@
 import {
+  "f0reth/shfex/diagnostic",
+  "f0reth/shfex/dialect",
+  "f0reth/shfex/fix" @fixer,
   "f0reth/shfex/lexer",
   "f0reth/shfex/parser",
   "f0reth/shfex/syntax",

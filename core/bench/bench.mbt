@@ -117,3 +117,73 @@ pub fn positions(source : String) -> String {
   }
   output.join(" ")
 }
+
+///|
+fn code_units(text : StringView) -> String {
+  text.code_units().map(unit => unit.to_int().to_string()).join(" ")
+}
+
+///|
+/// 方言の判定と、shebang のオプション。`proofs` のモデルとの比較に使う。
+#export_name("detect")
+pub fn detect(source : String) -> String {
+  let detected = match @dialect.detect(source) {
+    None => "none"
+    Some(Supported(Posix)) => "posix"
+    Some(Supported(Bash)) => "bash"
+    Some(Unsupported(start, end)) => "\{start}:\{end}"
+  }
+  let output = [detected]
+  for option in @dialect.shebang_options(source) {
+    output.push(code_units(option))
+  }
+  output.join("|")
+}
+
+///|
+/// 任意の修正候補の選択と適用。`proofs` のモデルとの比較に使う。
+///
+/// `request` は、コードユニットを数値とみなした列で、形式は `proofs/Main.lean` の `fix` と同じ。
+#export_name("applyFixes")
+pub fn apply_fixes(request : String) -> String {
+  let mut offset = 0
+  let number = () => {
+    offset += 1
+    request.code_unit_at(offset - 1).to_int()
+  }
+  let text = () => {
+    let length = number()
+    offset += length
+    request[offset - length:offset].to_owned()
+  }
+  let allows_unsafe = number() == 1
+  let source = text()
+  let diagnostics : Array[@diagnostic.Diagnostic] = []
+  while offset < request.length() {
+    let code = text()
+    let start = number()
+    let end = number()
+    let safe = number() == 1
+    let edits : Array[@diagnostic.Edit] = []
+    for _ in 0..<number() {
+      let start = number()
+      let end = number()
+      edits.push({ start, end, text: text(), })
+    }
+    diagnostics.push({
+      code,
+      message: "",
+      severity: Info,
+      start,
+      end,
+      fixes: [{ title: "", safe, edits, }],
+    })
+  }
+  let { output, applied_count, .. } = @fixer.fix(source, allows_unsafe, output => {
+    Some(if output == source { diagnostics } else { [] })
+  }) catch {
+    @diagnostic.InternalError(message) =>
+      return if message.contains("cycle") { "cycle" } else { "conflict" }
+  }
+  "\{applied_count} \{code_units(output)}"
+}

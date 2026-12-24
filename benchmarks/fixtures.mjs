@@ -15,3 +15,11 @@ export const fixtures = {
   "unicode, 1,000 lines": () => repeat("unicode.sh", 1_000),
   "incomplete, 1,000 lines": () => `${repeat("script.sh", 999)}echo "$(printf 'unterminated`,
 };
+
+/** インデントが既定と異なり、整形で変わる入力。変わらない入力では等価性の判定が省略される。 */
+export const unformatted = Object.fromEntries(
+  ["100 lines", "1,000 lines", "10,000 lines"].map((name) => [
+    `unformatted, ${name}`,
+    () => fixtures[name]().replaceAll("\t", "  "),
+  ]),
+);

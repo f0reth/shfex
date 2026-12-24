@@ -2,13 +2,13 @@
 /// SH004: `` `...` `` によるコマンド置換。
 fn legacy_backtick(context : Context, node : @syntax.Node) -> Unit {
   guard node.kind is BacktickSubstitution else { return }
-  context.diagnostics.push({
-    code: "SH004",
-    message: "backticks are a legacy form of command substitution; use `$(...)`",
-    severity: Info,
-    start: node.start,
-    end: node.end,
-    fixes: if can_replace_backtick(context, node) {
+  context.report(
+    "SH004",
+    Info,
+    node.start,
+    node.end,
+    "backticks are a legacy form of command substitution; use `$(...)`",
+    fixes=if can_replace_backtick(context, node) {
       [
         {
           title: "Replace the backticks with `$(...)`",
@@ -22,7 +22,7 @@ fn legacy_backtick(context : Context, node : @syntax.Node) -> Unit {
     } else {
       []
     },
-  })
+  )
 }
 
 ///|
@@ -82,7 +82,7 @@ fn is_same_after_replacement(
   inner : StringView,
 ) -> Bool {
   let source = "$(\{inner})"
-  let parsed = @parser.parse(source, context.dialect)
+  let parsed = @parser.parse(source, context.options.dialect)
   guard parsed.errors.is_empty() &&
     parsed.root.children is [Node({ kind: SimpleCommand, .. } as command)] &&
     command.children is [Node({ kind: Word, .. } as word)] &&

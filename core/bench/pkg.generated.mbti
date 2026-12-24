@@ -2,7 +2,11 @@
 package "f0reth/shfex/bench"
 
 // Values
+pub fn apply_fixes(String) -> String
+
 pub fn build(String) -> String
+
+pub fn detect(String) -> String
 
 pub fn identity(String) -> String
 

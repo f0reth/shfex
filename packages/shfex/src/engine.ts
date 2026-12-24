@@ -1,11 +1,12 @@
 import type { LoadedCore } from "./loader.js";
 import type { Engine } from "./types.js";
 
-/** コアは呼び出し側の誤りだけを `{ error }` で返す。 */
-function decode<T>(json: string): T {
-  const response = JSON.parse(json) as T | { error: string };
-  if (typeof response === "object" && response !== null && "error" in response) {
-    throw new TypeError(response.error as string);
+/** コアは、呼び出し側の誤りを `{ error }`、実装の誤りを `{ internalError }` で返す。 */
+function decode<T extends object>(json: string): T {
+  const response = JSON.parse(json) as T | { error: string } | { internalError: string };
+  if ("error" in response) throw new TypeError(response.error as string);
+  if ("internalError" in response) {
+    throw new Error(`internal error: ${response.internalError as string}`);
   }
   return response as T;
 }

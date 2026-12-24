@@ -1,4 +1,5 @@
-// 不完全な入力で、異常終了、極端に遅い処理、メモリの上限超過、復元できない CST がないことを確認する。
+// 不完全な入力で、異常終了、極端に遅い処理、メモリの上限超過、復元できない CST、整形と修正の
+// 失敗がないことを確認する。
 //
 //   node tests/fuzz/fuzz.mjs [--seconds 20] [--seed 1]
 //
@@ -14,7 +15,7 @@ import { cases } from "../compatibility/cases.mjs";
 
 const HEAP_LIMIT_MIB = 256;
 /** 1 回の呼び出しの上限。GC などの一時的な遅れと区別するため、超えた入力は計測し直す。 */
-const CALL_LIMIT_MS = 300;
+const CALL_LIMIT_MS = 1_000;
 /** 応答がないときに停止するまでの時間。 */
 const HANG_LIMIT_MS = 20_000;
 
@@ -23,7 +24,7 @@ const TOKENS = [
   "function", "select", "coproc", "time", "!", "{", "}", "[[", "]]", "((", "))", "(", ")", "$((",
   "$(", "${", "$[", "`", "\\`", "\"", "'", "$'", "$\"", "\\", "\\\n", "\n", "\r\n", "\r", " ", "\t",
   ";", ";;", ";&", ";;&", "&", "&&", "|", "||", "|&", "<", ">", "<<A\n", "<<-A\n", "<<$'A'\n", "A\n", "for ((", "<<<",
-  "<(", ">(", "&>", "2>&1", "@(", "!(", "a", "a=", "a=(", "a[", "]=", "+=", "$a", "$?", "#", "~",
+  "<(", ">(", "&>", "2>&1", "cd a", "# shfex-ignore format\n", "# shfex-ignore SH001\n", "read a", "rm -r $a/", "@(", "!(", "a", "a=", "a=(", "a[", "]=", "+=", "$a", "$?", "#", "~",
   "=~", "==", "-f", "*", "/", ":-", "%%", "é", "😀", "\ud83d", "\0",
 ];
 
@@ -112,7 +113,21 @@ async function work(seed, seconds) {
         if (result.syntaxValid === verdict.startsWith("error ")) {
           throw new Error("lint disagrees with the parser");
         }
-        timed(() => engine.format(source, { dialect }));
+        for (const lineEnding of /** @type {const} */ (["preserve", "lf"])) {
+          // 整形で意味が変わると、内部エラーの例外になる。
+          const options = { dialect, lineEnding };
+          const first = /** @type {import("shfex").FormatResult} */ (
+            timed(() => engine.format(source, options))
+          );
+          if (!first.ok) continue;
+          const second = engine.format(first.output, options);
+          if (!second.ok || second.output !== first.output || second.changed) {
+            throw new Error(`formatting is not idempotent with ${lineEnding}`);
+          }
+        }
+        for (const unsafeFixes of [false, true]) {
+          timed(() => engine.fix(source, { dialect, unsafeFixes }));
+        }
       }
       return slowest;
     };

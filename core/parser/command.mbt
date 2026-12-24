@@ -267,13 +267,16 @@ fn Parser::pipeline(self : Parser, stop : Int32) -> Bool {
       }
     }
   }
+  // Bash では `!` と `time` だけのパイプラインも有効。後ろのコメントは含まない。
+  if prefixed &&
+    !self.is_posix() &&
+    self.peek(Command).kind is (Semi | And | Newline | Eof) {
+    ignore(self.wrap(checkpoint, Pipeline))
+    return true
+  }
   if !self.command(stop) {
     guard prefixed else { return false }
-    // Bash では `!` と `time` だけのパイプラインも有効。
-    if self.is_posix() ||
-      !(self.peek(Command).kind is (Semi | And | Newline | Eof)) {
-      self.expected("a command")
-    }
+    self.expected("a command")
     ignore(self.wrap(checkpoint, Pipeline))
     return true
   }

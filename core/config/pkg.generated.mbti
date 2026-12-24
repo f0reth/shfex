@@ -1,0 +1,79 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/config"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn boolean(@json.Json, String) -> Bool raise InvalidInput
+
+pub fn dialect(Map[String, @json.Json], String) -> String? raise InvalidInput
+
+pub fn object(@json.Json, String) -> Map[String, @json.Json] raise InvalidInput
+
+pub fn[T] optional(Map[String, @json.Json], String, String, (@json.Json, String) -> T raise InvalidInput) -> T? raise InvalidInput
+
+pub fn resolve(Request) -> Resolution
+
+pub fn string(@json.Json, String) -> String raise InvalidInput
+
+pub fn strings(@json.Json, String) -> Array[String] raise InvalidInput
+
+pub fn to_json_text(@json.Json) -> String
+
+// Errors
+pub(all) suberror InvalidInput {
+  InvalidInput(String)
+}
+
+// Types and methods
+pub(all) struct ConfigError {
+  path : String
+  message : String
+}
+
+pub(all) struct Request {
+  target : String
+  config_path : String?
+  editor_config_paths : Array[String]
+  files : Map[String, String?]
+  overrides : Values
+  editor_defaults : Values
+}
+
+pub(all) enum Resolution {
+  Resolved(Resolved)
+  NeedsFiles(Array[String])
+  Failed(Array[ConfigError])
+}
+
+pub(all) struct Resolved {
+  dialect : String
+  select : Array[String]?
+  ignore : Array[String]?
+  indent_style : String
+  indent_width : Int32
+  line_ending : String
+  is_included : Bool
+  is_lint_excluded : Bool
+  is_format_excluded : Bool
+  respects_gitignore : Bool
+}
+
+pub(all) struct Values {
+  dialect : String?
+  select : Array[String]?
+  ignore : Array[String]?
+  indent_style : String?
+  indent_width : Int32?
+  line_ending : String?
+}
+pub fn Values::empty() -> Self
+pub fn Values::from_json(Map[String, @json.Json], String) -> Self raise InvalidInput
+pub fn Values::with_format(Self, Map[String, @json.Json], String) -> Self raise InvalidInput
+pub fn Values::with_rules(Self, Map[String, @json.Json], String) -> Self raise InvalidInput
+
+// Type aliases
+
+// Traits

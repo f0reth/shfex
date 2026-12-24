@@ -7,7 +7,9 @@ import {
 }
 
 // Values
-pub fn detect(String) -> Detected
+pub fn detect(String) -> Detected?
+
+pub fn shebang_options(String) -> Array[StringView]
 
 // Errors
 

@@ -1,16 +1,12 @@
 ///|
 /// SH009: POSIX sh の `[ ... ]` での `==`。
 fn posix_test_equality(context : Context, node : @syntax.Node) -> Unit {
-  guard context.dialect is Posix && node.kind is SimpleCommand else { return }
-  let command = @ast.SimpleCommand(node)
-  guard command.name() is Some(name) &&
-    name.literal(context.source) is Some("[") else {
+  guard context.options.dialect is Posix &&
+    context.command_name(node) is Some("[") else {
     return
   }
-  let arguments = command.arguments()
-  let texts = arguments.map(argument => {
-    context.source[argument.start:argument.end]
-  })
+  let arguments = @ast.SimpleCommand(node).arguments()
+  let texts = arguments.map(argument => context.text(argument))
   guard texts is [.. operands, "]"] else { return }
   for i in 1..<(operands.length() - 1) {
     guard operands[i] == "==" && is_expression_start(operands, i - 1) else {
@@ -19,13 +15,13 @@ fn posix_test_equality(context : Context, node : @syntax.Node) -> Unit {
     let { start, end, .. } = arguments[i]
     // `-o` や `(` は比較対象の文字列でもありうるため、複合式では演算子と断定できない。
     let is_certain = operands is ([_, _, _] | ["!", _, _, _])
-    context.diagnostics.push({
-      code: "SH009",
-      message: "`==` is not defined for `[` in POSIX sh; use `=`",
-      severity: Error,
+    context.report(
+      "SH009",
+      Error,
       start,
       end,
-      fixes: if is_certain {
+      "`==` is not defined for `[` in POSIX sh; use `=`",
+      fixes=if is_certain {
         [
           {
             title: "Replace `==` with `=`",
@@ -36,7 +32,7 @@ fn posix_test_equality(context : Context, node : @syntax.Node) -> Unit {
       } else {
         []
       },
-    })
+    )
   }
 }
 

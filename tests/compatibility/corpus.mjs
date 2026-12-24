@@ -1,4 +1,4 @@
-// OSS のシェルスクリプトで、構文エラーの誤検出がないこととルールの検出結果を確認する。
+// OSS のシェルスクリプトで、構文エラーの誤検出がないこと、整形と修正が失敗しないこと、ルールの検出結果を確認する。
 //
 //   node tests/compatibility/corpus.mjs [--show SH001]
 //
@@ -81,14 +81,33 @@ const files = (
   )
 ).flat();
 
+/**
+ * 整形と修正に成功し、整形結果をさらに整形しても変わらない。
+ * @param {string} source
+ * @param {import("shfex").ResolvedDialect} dialect
+ */
+function checkTransforms(source, dialect) {
+  for (const lineEnding of /** @type {const} */ (["preserve", "lf"])) {
+    const options = { dialect, lineEnding };
+    const first = engine.format(source, options);
+    if (!first.ok) throw new Error("format failed");
+    const second = engine.format(first.output, options);
+    if (!second.ok || second.changed) throw new Error("format is not idempotent");
+  }
+  for (const unsafeFixes of [false, true]) {
+    if (!engine.fix(source, { dialect, unsafeFixes }).ok) throw new Error("fix failed");
+  }
+}
+
 /** @type {Map<string, number>} */
 const counts = new Map();
 let supported = 0;
 let failures = 0;
+let transformFailures = 0;
 let elapsed = 0;
 await mapConcurrently(files, async ({ path, source }) => {
   const start = performance.now();
-  const { dialect, diagnostics } = engine.lint(source);
+  const { dialect, syntaxValid, diagnostics } = engine.lint(source);
   elapsed += performance.now() - start;
   if (dialect === null) return;
   supported++;
@@ -96,6 +115,14 @@ await mapConcurrently(files, async ({ path, source }) => {
     counts.set(code, (counts.get(code) ?? 0) + 1);
     if (code === values.show) {
       console.log(`${path}:${range.start.line + 1}: ${source.split("\n")[range.start.line]?.trim()}`);
+    }
+  }
+  if (syntaxValid) {
+    try {
+      checkTransforms(source, dialect);
+    } catch (error) {
+      transformFailures++;
+      console.log(`${path}: ${/** @type {Error} */ (error).message}`);
     }
   }
   const shell = dialect === "posix" ? "dash" : "bash";
@@ -117,6 +144,7 @@ await mapConcurrently(files, async ({ path, source }) => {
 
 console.log(`${supported} scripts, ${files.length - supported} in unsupported dialects`);
 console.log(compare ? `${failures} disagreements` : "not compared with the shells");
+console.log(`${transformFailures} failures of format or fix`);
 console.log(`lint: ${elapsed.toFixed(0)} ms in total`);
 for (const [code, count] of [...counts].sort()) console.log(`${code}: ${count}`);
-process.exitCode = failures > 0 ? 1 : 0;
+process.exitCode = failures + transformFailures > 0 ? 1 : 0;

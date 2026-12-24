@@ -8,11 +8,18 @@ import {
 }
 
 // Values
-pub fn lint(String, @parser.Parsed, @syntax.Dialect, (String) -> Bool) -> Array[@diagnostic.Diagnostic]
+pub fn lint(String, @parser.Parsed, Options) -> Array[@diagnostic.Diagnostic]
+
+pub fn syntax_errors(@parser.Parsed) -> Array[@diagnostic.Diagnostic]
 
 // Errors
 
 // Types and methods
+pub(all) struct Options {
+  dialect : @syntax.Dialect
+  is_dialect_known : Bool
+  is_enabled : (String) -> Bool
+}
 
 // Type aliases
 

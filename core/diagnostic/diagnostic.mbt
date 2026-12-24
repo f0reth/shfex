@@ -91,3 +91,9 @@ fn position(lines : @syntax.LineIndex, offset : Int32) -> Json {
     "character": Json::number(character.to_double()),
   }
 }
+
+///|
+/// 利用者の誤りではなく実装の誤り。処理中の結果は返さない。
+pub(all) suberror InternalError {
+  InternalError(String)
+}

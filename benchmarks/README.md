@@ -5,7 +5,7 @@ JS と Wasm GC のバックエンドを、同じ MoonBit ソースの release �
 ```bash
 npm ci
 npm run build
-npm run --silent bench > benchmarks/results/<日付>-<名前>.md   # 約 1 分
+npm run --silent bench > benchmarks/results/<日付>-<名前>.md   # 約 2 分
 ```
 
 他の処理と並行して実行しない。
@@ -31,11 +31,12 @@ npm run --silent bench > benchmarks/results/<日付>-<名前>.md   # 約 1 分
 | --- | --- |
 | parse | 構文解析だけ。FFI の戻り値は構文エラーの数 |
 | engine.lint | 公開 API の呼び出し。構文解析、ルール、JSON のコストを含む |
+| engine.format | 公開 API の呼び出し。既定の設定での整形と、出力を再解析する等価性の判定を含む。インデントを変えた入力を使う |
+| engine.fix | 公開 API の呼び出し。unsafe な修正も適用し、収束するまでの再解析を含む |
 | baseline | 入力をそのまま返す JS の関数。計測ループ自体のコストを示す |
 | identity | FFI の往復だけ。baseline との差が FFI のコストにあたる |
 | scan | コードユニットの逐次読み取り |
 | build | 1 文字ずつの文字列の構築 |
 | stringify | JSON 文字列へのシリアライズ |
-| engine.format | 公開 API の呼び出し。整形は未実装のため、構文解析、FFI、JSON のコストを示す |
 
 入力は `fixtures/` の自作スクリプトの行を繰り返して作る。

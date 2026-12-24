@@ -1,5 +1,7 @@
 import { createEngine, type Engine } from "shfex";
 import { describe, expect, test } from "vitest";
+import { fixtures } from "../../benchmarks/fixtures.mjs";
+import { cases } from "../compatibility/cases.mjs";
 
 const engines = await Promise.all(
   (["js", "wasm"] as const).map((backend) => createEngine({ backend })),
@@ -18,11 +20,39 @@ const sources = {
 
 describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", (_, engine) => {
   test.each(Object.entries(sources))("round-trips %s source", (_name, source) => {
-    expect(engine.format(source)).toEqual({ ok: true, output: source, changed: false });
-    expect(engine.fix(source)).toEqual({
+    expect(engine.fix(source, { rules: { select: [] } })).toEqual({
       ok: true,
       output: source,
       appliedCount: 0,
+      remaining: [],
+    });
+  });
+
+  test("formats sources", () => {
+    const source = "{\r\necho  'é 日本語 😀'  \ud800\r\n}\r\n";
+    expect(engine.format(source)).toEqual({
+      ok: true,
+      output: "{\r\n\techo 'é 日本語 😀' \ud800\r\n}\r\n",
+      changed: true,
+    });
+    const options = { indentStyle: "space", indentWidth: 4, lineEnding: "lf" } as const;
+    const output = "{\n    echo 'é 日本語 😀' \ud800\n}\n";
+    expect(engine.format(source, options)).toEqual({ ok: true, output, changed: true });
+    expect(engine.format(output, options)).toEqual({ ok: true, output, changed: false });
+  });
+
+  test("applies fixes and reports the remaining diagnostics", () => {
+    const source = "#!/bin/sh\n[ $a == `b` ]\n";
+    expect(engine.fix(source)).toMatchObject({
+      ok: true,
+      output: "#!/bin/sh\n[ $a = $(b) ]\n",
+      appliedCount: 2,
+      remaining: [{ code: "SH001" }, { code: "SH002" }],
+    });
+    expect(engine.fix(source, { unsafeFixes: true })).toEqual({
+      ok: true,
+      output: '#!/bin/sh\n[ "$a" = "$(b)" ]\n',
+      appliedCount: 4,
       remaining: [],
     });
   });
@@ -37,7 +67,7 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
   });
 
   test("reports diagnostics with positions and fixes", () => {
-    expect(engine.lint("#!/bin/sh\r\necho '😀' $a")).toEqual({
+    expect(engine.lint("#!/bin/sh\r\necho '😀' $a", { rules: { ignore: ["SH014"] } })).toEqual({
       dialect: "posix",
       syntaxValid: true,
       diagnostics: [
@@ -85,6 +115,21 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
       status: "resolved",
       config: { dialect: "auto", format: { indentStyle: "tab", lineEnding: "preserve" } },
     });
+    const files = { "/shfex.json": '{ "extends": "./base.json" }' };
+    const request = { target: "/a.sh", configPath: "/shfex.json" };
+    expect(engine.resolveConfig({ ...request, files })).toEqual({
+      status: "needs-files",
+      paths: ["/base.json"],
+    });
+    const base = '{ "dialect": "posix" }';
+    expect(engine.resolveConfig({ ...request, files: { ...files, "/base.json": base } })).toMatchObject({
+      status: "resolved",
+      config: { dialect: "posix" },
+    });
+    expect(engine.resolveConfig({ ...request, files: { ...files, "/base.json": null } })).toMatchObject({
+      status: "error",
+      errors: [{ path: "/shfex.json" }],
+    });
   });
 
   test.each([
@@ -125,6 +170,7 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
     ["dialect", (e) => e.lint("", { dialect: "fish" }), "dialect must be"],
     ["filename", (e) => e.lint("", { filename: 42 }), "filename must be a string"],
     ["rules", (e) => e.lint("", { rules: { select: 2 } }), "rules.select must be"],
+    ["unknown rule", (e) => e.fix("", { rules: { ignore: ["SH999"] } }), "unknown rule"],
     ["lineEnding", (e) => e.format("", { lineEnding: "crlf" }), "lineEnding must be"],
     ["indentWidth", (e) => e.format("", { indentWidth: NaN }), "indentWidth must be"],
     ["unsafeFixes", (e) => e.fix("", { unsafeFixes: "false" }), "unsafeFixes must be a boolean"],
@@ -137,10 +183,19 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
 
 test("backends return the same results", () => {
   const run = (engine: Engine) =>
-    [...Object.values(sources), "a $b `c`; fi", "[[ $a", "#!/bin/zsh"].map((source) => [
+    [
+      ...Object.values(sources),
+      ...Object.values(fixtures).map((load) => load()),
+      ...cases,
+      "a $b `c`; fi",
+      "cd  a\r\nread b # shfex-ignore SH006\r\n",
+      "#!/bin/zsh",
+    ].map((source) => [
       engine.lint(source),
       engine.format(source),
+      engine.format(source, { lineEnding: "lf", dialect: "posix" }),
       engine.fix(source),
+      engine.fix(source, { unsafeFixes: true }),
     ]);
   const [js, wasm] = engines as [Engine, Engine];
   expect([js.backend, wasm.backend]).toEqual(["js", "wasm"]);

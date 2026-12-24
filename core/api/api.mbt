@@ -1,195 +1,54 @@
 ///|
 /// JS / Wasm GC 共通の FFI 境界。引数と戻り値はすべて JSON 文字列。
 ///
-/// 整形、修正の適用、設定の解釈は未実装で、`format` と `fix` は入力をそのまま返す。
-/// 呼び出し側の誤りは `{"error": "..."}` で返し、Runtime Layer が例外に変換する。
+/// 呼び出し側の誤りは `{"error": "..."}`、実装の誤りは `{"internalError": "..."}` で返し、
+/// Runtime Layer が例外に変換する。
 
 ///|
-priv suberror InvalidInput {
-  InvalidInput(String)
+fn respond(run : () -> Json raise) -> String {
+  let response : Json = run() catch {
+    @config.InvalidInput(message) => { "error": message }
+    @diagnostic.InternalError(message) => { "internalError": message }
+    _ => { "internalError": "unexpected error" }
+  }
+  @config.to_json_text(response)
 }
 
 ///|
-fn respond(run : () -> Json raise InvalidInput) -> String {
-  let response = run() catch { InvalidInput(message) => { "error": message } }
-  to_json_text(response)
-}
-
-///|
-fn parse_object(input : String) -> Map[String, Json] raise InvalidInput {
+fn parse_object(input : String) -> Map[String, Json] raise @config.InvalidInput {
   let json = @json.parse(input) catch {
-    _ => raise InvalidInput("input must be valid JSON")
+    _ => raise @config.InvalidInput("input must be valid JSON")
   }
   guard json is Object(fields) else {
-    raise InvalidInput("input must be a JSON object")
+    raise @config.InvalidInput("input must be a JSON object")
   }
   fields
-}
-
-///|
-/// 省略可能な項目を検証する。`check` の第 2 引数は、エラーメッセージに使う項目の位置。
-fn optional(
-  fields : Map[String, Json],
-  prefix : String,
-  key : String,
-  check : (Json, String) -> Unit raise InvalidInput,
-) -> Unit raise InvalidInput {
-  if fields.get(key) is Some(value) {
-    check(value, prefix + key)
-  }
-}
-
-///|
-fn check_string(value : Json, path : String) -> Unit raise InvalidInput {
-  guard value is String(_) else {
-    raise InvalidInput("\{path} must be a string")
-  }
-}
-
-///|
-fn check_boolean(value : Json, path : String) -> Unit raise InvalidInput {
-  guard value is (True | False) else {
-    raise InvalidInput("\{path} must be a boolean")
-  }
-}
-
-///|
-fn check_positive_integer(
-  value : Json,
-  path : String,
-) -> Unit raise InvalidInput {
-  guard value is Number(number, ..) && number >= 1 && number.floor() == number else {
-    raise InvalidInput("\{path} must be a positive integer")
-  }
-}
-
-///|
-fn check_strings(value : Json, path : String) -> Unit raise InvalidInput {
-  guard value is Array(items) && items.all(item => item is String(_)) else {
-    raise InvalidInput("\{path} must be an array of strings")
-  }
-}
-
-///|
-fn check_object(
-  value : Json,
-  path : String,
-) -> Map[String, Json] raise InvalidInput {
-  guard value is Object(fields) else {
-    raise InvalidInput("\{path} must be an object")
-  }
-  fields
-}
-
-///|
-fn check_dialect(value : Json, path : String) -> Unit raise InvalidInput {
-  guard value is ("auto" | "posix" | "bash") else {
-    raise InvalidInput(
-      "\{path} must be \"auto\", \"posix\" or \"bash\": \{to_json_text(value)}",
-    )
-  }
-}
-
-///|
-fn check_indent_style(value : Json, path : String) -> Unit raise InvalidInput {
-  guard value is ("space" | "tab") else {
-    raise InvalidInput(
-      "\{path} must be \"space\" or \"tab\": \{to_json_text(value)}",
-    )
-  }
-}
-
-///|
-fn check_line_ending(value : Json, path : String) -> Unit raise InvalidInput {
-  guard value is ("preserve" | "lf") else {
-    raise InvalidInput(
-      "\{path} must be \"preserve\" or \"lf\": \{to_json_text(value)}",
-    )
-  }
-}
-
-///|
-/// RuleSelection
-fn check_rules(value : Json, path : String) -> Unit raise InvalidInput {
-  let fields = check_object(value, path)
-  optional(fields, "\{path}.", "select", check_strings)
-  optional(fields, "\{path}.", "ignore", check_strings)
-}
-
-///|
-/// FormatOptions と ConfigValues.format に共通する項目。
-fn check_format_values(
-  fields : Map[String, Json],
-  prefix : String,
-) -> Unit raise InvalidInput {
-  optional(fields, prefix, "indentStyle", check_indent_style)
-  optional(fields, prefix, "indentWidth", check_positive_integer)
-  optional(fields, prefix, "lineEnding", check_line_ending)
-}
-
-///|
-/// SourceOptions
-fn check_source_options(options : Map[String, Json]) -> Unit raise InvalidInput {
-  optional(options, "", "dialect", check_dialect)
-  optional(options, "", "filename", check_string)
-}
-
-///|
-/// LintOptions
-fn check_lint_options(options : Map[String, Json]) -> Unit raise InvalidInput {
-  check_source_options(options)
-  optional(options, "", "rules", check_rules)
-}
-
-///|
-/// ConfigValues
-fn check_config_values(value : Json, path : String) -> Unit raise InvalidInput {
-  let fields = check_object(value, path)
-  optional(fields, "\{path}.", "dialect", check_dialect)
-  optional(fields, "\{path}.", "lint", check_rules)
-  optional(fields, "\{path}.", "format", (value, path) => {
-    check_format_values(check_object(value, path), "\{path}.")
-  })
-}
-
-///|
-/// ConfigRequest
-fn check_config_request(request : Map[String, Json]) -> Unit raise InvalidInput {
-  // 必須項目の欠落は、型の誤りと同じエラーにする。
-  check_string(request.get("target").unwrap_or(Json::null()), "target")
-  let files = check_object(
-    request.get("files").unwrap_or(Json::null()),
-    "files",
-  )
-  for path, content in files {
-    guard content is (String(_) | Null) else {
-      raise InvalidInput(
-        "files[\{to_json_text(Json::string(path))}] must be a string or null",
-      )
-    }
-  }
-  optional(request, "", "configPath", check_string)
-  optional(request, "", "editorConfigPaths", check_strings)
-  optional(request, "", "overrides", check_config_values)
-  optional(request, "", "editorDefaults", check_config_values)
 }
 
 ///|
 priv enum Analysis {
   /// 未対応の方言。ソースは解析しない。
   Unsupported(@diagnostic.Diagnostic)
-  Analyzed(@syntax.Dialect, @parser.Parsed)
+  /// `is_known` は、方言がオプションかソースの記述で決まったかどうか。
+  Analyzed(@syntax.Dialect, @parser.Parsed, is_known~ : Bool)
 }
 
 ///|
-fn analyze(source : String, options : Map[String, Json]) -> Analysis {
-  let dialect : @syntax.Dialect = match options.get("dialect") {
-    Some("posix") => Posix
-    Some("bash") => Bash
+/// SourceOptions を検証し、方言を決めて解析する。
+fn analyze(
+  source : String,
+  options : Map[String, Json],
+) -> Analysis raise @config.InvalidInput {
+  let specified = @config.dialect(options, "")
+  ignore(@config.optional(options, "", "filename", @config.string))
+  let (dialect, is_known) : (@syntax.Dialect, Bool) = match specified {
+    Some("posix") => (Posix, true)
+    Some("bash") => (Bash, true)
     _ =>
       match @dialect.detect(source) {
-        Supported(dialect) => dialect
-        Unsupported(start, end) =>
+        Some(Supported(dialect)) => (dialect, true)
+        None => (Bash, false)
+        Some(Unsupported(start, end)) =>
           return Unsupported({
             code: "unsupported-dialect",
             message: "unsupported shell dialect: `\{source[start:end]}`",
@@ -200,54 +59,24 @@ fn analyze(source : String, options : Map[String, Json]) -> Analysis {
           })
       }
   }
-  Analyzed(dialect, @parser.parse(source, dialect))
-}
-
-///|
-fn syntax_errors(parsed : @parser.Parsed) -> Array[@diagnostic.Diagnostic] {
-  parsed.errors.map(error => {
-    code: "syntax-error",
-    message: error.message,
-    severity: Error,
-    start: error.start,
-    end: error.end,
-    fixes: [],
-  })
+  Analyzed(dialect, @parser.parse(source, dialect), is_known~)
 }
 
 ///|
 /// `rules` に従って、ルールが有効かどうかを判定する関数を返す。
-fn rule_filter(options : Map[String, Json]) -> (String) -> Bool {
-  let rules : Map[String, Json] = match options.get("rules") {
-    Some(Object(rules)) => rules
-    _ => Map([])
-  }
-  let contains = (key : String, code : String) => {
-    match rules.get(key) {
-      Some(Array(codes)) => Some(codes.contains(Json::string(code)))
-      _ => None
-    }
-  }
-  code => {
-    contains("select", code).unwrap_or(true) &&
-    !contains("ignore", code).unwrap_or(false)
-  }
-}
-
-///|
-/// 構文エラーとルールの診断。開始位置、コードの順に並べる。
-fn diagnose(
-  source : String,
-  parsed : @parser.Parsed,
-  dialect : @syntax.Dialect,
+fn rule_filter(
   options : Map[String, Json],
-) -> Json {
-  let diagnostics = syntax_errors(parsed)
-  diagnostics.append(
-    @linter.lint(source, parsed, dialect, rule_filter(options)),
+) -> ((String) -> Bool) raise @config.InvalidInput {
+  let rules = @config.optional(options, "", "rules", @config.object).unwrap_or(
+    Map([]),
   )
-  diagnostics.sort_by_key(diagnostic => (diagnostic.start, diagnostic.code))
-  @diagnostic.to_json(diagnostics, source)
+  let { select, ignore, .. } = @config.Values::empty().with_rules(
+    rules, "rules.",
+  )
+  code => {
+    (select is None || (select is Some(codes) && codes.contains(code))) &&
+    !(ignore is Some(codes) && codes.contains(code))
+  }
 }
 
 ///|
@@ -255,7 +84,7 @@ fn diagnose(
 pub fn lint(source : String, options : String) -> String {
   respond(() => {
     let options = parse_object(options)
-    check_lint_options(options)
+    let is_enabled = rule_filter(options)
     match analyze(source, options) {
       Unsupported(diagnostic) =>
         {
@@ -263,7 +92,7 @@ pub fn lint(source : String, options : String) -> String {
           "syntaxValid": false,
           "diagnostics": @diagnostic.to_json([diagnostic], source),
         }
-      Analyzed(dialect, parsed) =>
+      Analyzed(dialect, parsed, is_known~) =>
         {
           "dialect": if dialect is Posix {
             "posix"
@@ -271,28 +100,25 @@ pub fn lint(source : String, options : String) -> String {
             "bash"
           },
           "syntaxValid": Json::boolean(parsed.errors.is_empty()),
-          "diagnostics": diagnose(source, parsed, dialect, options),
+          "diagnostics": @diagnostic.to_json(
+            @linter.lint(source, parsed, {
+              dialect,
+              is_dialect_known: is_known,
+              is_enabled,
+            }),
+            source,
+          ),
         }
     }
   })
 }
 
 ///|
-/// 構文エラーと未対応の方言では、ソースを変換せずに診断だけを返す。
-fn transform(
+/// ソースを変換せずに診断だけを返す。
+fn failure(
   source : String,
-  options : Map[String, Json],
-  run : (@syntax.Dialect, @parser.Parsed) -> Json,
+  diagnostics : Array[@diagnostic.Diagnostic],
 ) -> Json {
-  let diagnostics = match analyze(source, options) {
-    Unsupported(diagnostic) => [diagnostic]
-    Analyzed(dialect, parsed) =>
-      if parsed.errors.is_empty() {
-        return run(dialect, parsed)
-      } else {
-        syntax_errors(parsed)
-      }
-  }
   { "ok": false, "diagnostics": @diagnostic.to_json(diagnostics, source) }
 }
 
@@ -301,13 +127,32 @@ fn transform(
 pub fn format(source : String, options : String) -> String {
   respond(() => {
     let options = parse_object(options)
-    check_source_options(options)
-    check_format_values(options, "")
-    transform(source, options, (_, _) => {
-      "ok": true,
-      "output": Json::string(source),
-      "changed": false,
-    })
+    let values = @config.Values::empty().with_format(options, "")
+    match analyze(source, options) {
+      Unsupported(diagnostic) => failure(source, [diagnostic])
+      Analyzed(_, parsed, ..) if !parsed.errors.is_empty() =>
+        failure(source, @linter.syntax_errors(parsed))
+      Analyzed(dialect, parsed, ..) => {
+        let output = @formatter.format(source, parsed, {
+          dialect,
+          indent: if values.indent_style is Some("space") {
+            " ".repeat(values.indent_width.unwrap_or(2))
+          } else {
+            "\t"
+          },
+          converts_to_lf: values.line_ending is Some("lf"),
+        }) catch {
+          @formatter.ConversionError(errors) =>
+            return failure(source, @linter.syntax_errors({ ..parsed, errors, }))
+          error => raise error
+        }
+        {
+          "ok": true,
+          "output": Json::string(output),
+          "changed": Json::boolean(output != source),
+        }
+      }
+    }
   })
 }
 
@@ -316,36 +161,141 @@ pub fn format(source : String, options : String) -> String {
 pub fn fix(source : String, options : String) -> String {
   respond(() => {
     let options = parse_object(options)
-    check_lint_options(options)
-    optional(options, "", "unsafeFixes", check_boolean)
-    transform(source, options, (dialect, parsed) => {
-      "ok": true,
-      "output": Json::string(source),
-      "appliedCount": 0,
-      "remaining": diagnose(source, parsed, dialect, options),
-    })
+    let is_enabled = rule_filter(options)
+    let allows_unsafe = @config.optional(
+      options, "", "unsafeFixes", @config.boolean,
+    ).unwrap_or(false)
+    match analyze(source, options) {
+      Unsupported(diagnostic) => failure(source, [diagnostic])
+      Analyzed(_, parsed, ..) if !parsed.errors.is_empty() =>
+        failure(source, @linter.syntax_errors(parsed))
+      Analyzed(dialect, first, is_known~) => {
+        let options : @linter.Options = {
+          dialect,
+          is_dialect_known: is_known,
+          is_enabled,
+        }
+        let { output, applied_count, remaining, } = @fixer.fix(
+          source,
+          allows_unsafe,
+          output => {
+            // 最初の解析結果は使い回す。
+            let parsed = if output == source {
+              first
+            } else {
+              @parser.parse(output, dialect)
+            }
+            if parsed.errors.is_empty() {
+              Some(@linter.lint(output, parsed, options))
+            } else {
+              None
+            }
+          },
+        )
+        {
+          "ok": true,
+          "output": Json::string(output),
+          "appliedCount": Json::number(applied_count.to_double()),
+          "remaining": @diagnostic.to_json(remaining, output),
+        }
+      }
+    }
   })
+}
+
+///|
+fn config_values(
+  request : Map[String, Json],
+  key : String,
+) -> @config.Values raise @config.InvalidInput {
+  match @config.optional(request, "", key, @config.object) {
+    Some(fields) => @config.Values::from_json(fields, "\{key}.")
+    None => @config.Values::empty()
+  }
+}
+
+///|
+fn config_request(
+  request : Map[String, Json],
+) -> @config.Request raise @config.InvalidInput {
+  // 必須項目の欠落は、型の誤りと同じエラーにする。
+  let required = key => request.get(key).unwrap_or(Json::null())
+  let target = @config.string(required("target"), "target")
+  let files : Map[String, String?] = Map([])
+  for path, content in @config.object(required("files"), "files") {
+    files[path] = match content {
+      String(text) => Some(text)
+      Null => None
+      _ =>
+        raise @config.InvalidInput(
+          "files[\{@config.to_json_text(Json::string(path))}] must be a string or null",
+        )
+    }
+  }
+  {
+    target,
+    config_path: @config.optional(request, "", "configPath", @config.string),
+    editor_config_paths: @config.optional(
+      request, "", "editorConfigPaths", @config.strings,
+    ).unwrap_or([]),
+    files,
+    overrides: config_values(request, "overrides"),
+    editor_defaults: config_values(request, "editorDefaults"),
+  }
+}
+
+///|
+fn string_array(items : Array[String]) -> Json {
+  Json::array(items.map(item => Json::string(item)))
 }
 
 ///|
 #export_name("resolveConfig")
 pub fn resolve_config(request : String) -> String {
   respond(() => {
-    check_config_request(parse_object(request))
-    {
-      "status": "resolved",
-      "config": {
-        "dialect": "auto",
-        "rules": {},
-        "format": {
-          "indentStyle": "tab",
-          "indentWidth": 2,
-          "lineEnding": "preserve",
-        },
-        "included": false,
-        "excluded": { "lint": false, "format": false },
-        "respectGitignore": true,
-      },
+    match @config.resolve(config_request(parse_object(request))) {
+      Resolved(config) => {
+        let rules : Map[String, Json] = Map([])
+        if config.select is Some(codes) {
+          rules["select"] = string_array(codes)
+        }
+        if config.ignore is Some(codes) {
+          rules["ignore"] = string_array(codes)
+        }
+        {
+          "status": "resolved",
+          "config": {
+            "dialect": Json::string(config.dialect),
+            "rules": Json::object(rules),
+            "format": {
+              "indentStyle": Json::string(config.indent_style),
+              "indentWidth": Json::number(config.indent_width.to_double()),
+              "lineEnding": Json::string(config.line_ending),
+            },
+            "included": Json::boolean(config.is_included),
+            "excluded": {
+              "lint": Json::boolean(config.is_lint_excluded),
+              "format": Json::boolean(config.is_format_excluded),
+            },
+            "respectGitignore": Json::boolean(config.respects_gitignore),
+          },
+        }
+      }
+      NeedsFiles(paths) =>
+        { "status": "needs-files", "paths": string_array(paths) }
+      Failed(errors) =>
+        {
+          "status": "error",
+          "errors": Json::array(
+            errors.map(error => {
+              (
+                {
+                  "path": Json::string(error.path),
+                  "message": Json::string(error.message),
+                } : Json)
+            }),
+          ),
+        }
     }
   })
 }

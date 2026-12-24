@@ -5,12 +5,12 @@ import { arch, cpus, release, totalmem, type } from "node:os";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { fixtures } from "./fixtures.mjs";
+import { fixtures, unformatted } from "./fixtures.mjs";
 
 const BACKENDS = ["js", "wasm"];
 const WARM_ROUNDS = 3;
 const COLD_ROUNDS = 20;
-const STRING_WORKLOADS = ["baseline", "identity", "scan", "build", "stringify", "engine.format"];
+const STRING_WORKLOADS = ["baseline", "identity", "scan", "build", "stringify"];
 const STRING_FIXTURE = "1,000 lines";
 
 function runWorker(script, ...args) {
@@ -92,6 +92,9 @@ const cold = measure(COLD_ROUNDS, "./cold-start.mjs");
 const [parser, linter] = ["parse", "engine.lint"].map((workload) =>
   Object.keys(fixtures).map((fixture) => warmRow(workload, fixture)),
 );
+const transforms = ["engine.format", "engine.fix"].flatMap((workload) =>
+  Object.keys(unformatted).map((fixture) => warmRow(workload, fixture)),
+);
 const strings = STRING_WORKLOADS.map((workload) => warmRow(workload, STRING_FIXTURE));
 const largest = linter[Object.keys(fixtures).indexOf("10,000 lines")];
 const warmHeader = [
@@ -126,6 +129,10 @@ ${table(warmHeader, parser.map(({ cells }) => cells))}
 ## Lint (ms)
 
 ${table(warmHeader, linter.map(({ cells }) => cells))}
+
+## Format / Fix (ms)
+
+${table(warmHeader, transforms.map(({ cells }) => cells))}
 
 ## 文字列処理と FFI (ms)
 
