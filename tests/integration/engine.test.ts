@@ -87,6 +87,35 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
     });
   });
 
+  test.each([
+    ["high surrogate", "a\ud800"],
+    ["low surrogate", "\udc00a"],
+    ["reversed pair", "\udc00\ud800"],
+    ["surrogate after a backslash", "\\\ud800"],
+    ["surrogate pair", "😀"],
+    ["text that looks like an escape", "\\ud800"],
+  ])("passes strings to the core unchanged: %s", (_name, text) => {
+    expect(engine.lint("", { filename: text }).syntaxValid).toBe(true);
+    expect(engine.resolveConfig({ target: text, files: { [text]: text } }).status).toBe("resolved");
+    // エラーメッセージは、受け取った値とキーを JSON の文字列で含む。
+    const quoted = `"${text.replaceAll("\\", "\\\\")}"`;
+    expect(() => engine.lint("", { dialect: text as any })).toThrow(`: ${quoted}`);
+    expect(() => engine.resolveConfig({ target: "", files: { [text]: 1 as any } })).toThrow(
+      `files[${quoted}] must be`,
+    );
+  });
+
+  // `JSON.rawJSON` は、エスケープの表記をそのまま出力する。
+  test.each([
+    ["lowercase then uppercase", "\\ud800\\uDC00"],
+    ["uppercase then lowercase", "\\uD800\\udc00"],
+    ["lone uppercase", "\\uD800"],
+  ])("accepts surrogate escapes in any case: %s", (_name, escaped) => {
+    const metadata = (JSON as any).rawJSON(`"${escaped}"`);
+    const options = { filename: "a.sh", metadata } as any;
+    expect(engine.lint("", options).syntaxValid).toBe(true);
+  });
+
   test.each<[string, (engine: any) => unknown, string]>([
     ["non-string source", (e) => e.format(42), "source must be a string"],
     ["missing source", (e) => e.format(), "source must be a string"],
