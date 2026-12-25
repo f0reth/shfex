@@ -1,0 +1,71 @@
+{
+  "name": "shfex-vscode",
+  "displayName": "shfex",
+  "description": "Linter and formatter for shell scripts",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "f0reth",
+  "license": "MIT",
+  "homepage": "https://github.com/f0reth/shfex#readme",
+  "bugs": "https://github.com/f0reth/shfex/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/f0reth/shfex.git",
+    "directory": "packages/vscode"
+  },
+  "categories": ["Linters", "Formatters"],
+  "keywords": ["shell", "bash", "sh", "posix", "shellscript"],
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "main": "./dist/node/extension.js",
+  "browser": "./dist/browser/extension.js",
+  "imports": {
+    "#platform": {
+      "browser": "./src/platform.browser.ts",
+      "default": "./src/platform.node.ts"
+    }
+  },
+  "activationEvents": ["onLanguage:shellscript"],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": { "supported": true }
+  },
+  "contributes": {
+    "configuration": {
+      "title": "shfex",
+      "properties": {
+        "shfex.lint.run": {
+          "type": "string",
+          "enum": ["onType", "onSave", "off"],
+          "enumDescriptions": [
+            "Lint while typing.",
+            "Lint when a file is opened or saved.",
+            "Do not lint."
+          ],
+          "default": "onType",
+          "scope": "resource",
+          "description": "When to lint shell scripts."
+        },
+        "shfex.backend": {
+          "type": "string",
+          "enum": ["auto", "js", "wasm"],
+          "enumDescriptions": [
+            "Use the recommended backend.",
+            "Always use JavaScript.",
+            "Always use WebAssembly GC, and fail where it is not supported."
+          ],
+          "default": "auto",
+          "scope": "window",
+          "description": "The backend that runs shfex. The results are the same."
+        }
+      }
+    },
+    "languages": [
+      { "id": "jsonc", "filenames": ["shfex.json"] }
+    ],
+    "jsonValidation": [
+      { "fileMatch": ["shfex.json", "shfex.jsonc"], "url": "./dist/schema.json" }
+    ]
+  }
+}

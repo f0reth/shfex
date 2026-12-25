@@ -9,5 +9,6 @@
     "allowJs": true,
     "skipLibCheck": true
   },
-  "include": ["."]
+  "include": ["."],
+  "exclude": ["vscode"]
 }

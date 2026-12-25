@@ -1,10 +1,11 @@
 // 処理するファイルの探索（plan.md の 9章）。
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { extname } from "node:path";
+import { EXCLUDED_DIRECTORIES, type Ignores } from "../ignore.js";
 import type { Engine, ResolvedConfig } from "../types.js";
 import type { ConfigLoader } from "./config.js";
 import { absolute, canonical, display, parent, toFileError } from "./files.js";
-import { Ignores } from "./ignore.js";
+import { enter, open } from "./ignore.js";
 import type { Report } from "./report.js";
 
 export interface Target {
@@ -14,7 +15,6 @@ export interface Target {
   config: ResolvedConfig;
 }
 
-const EXCLUDED_DIRECTORIES = new Set([".git", ".hg", ".svn", "node_modules"]);
 const SHEBANG_LIMIT = 1024;
 
 /** 先頭が `#!` でなければ undefined。 */
@@ -73,7 +73,7 @@ export class Discovery {
     if (!this.forceExclude) return false;
     if (config.excluded[this.operation] || this.#isInExcludedDirectory(path)) return true;
     if (!config.respectGitignore) return false;
-    const ignores = Ignores.open(parent(path)!, absolute("."));
+    const ignores = open(parent(path)!, absolute("."));
     return !ignores || ignores.matches(path, false);
   }
 
@@ -93,7 +93,7 @@ export class Discovery {
   #walk(directory: string, real: string, top: string, outer?: Ignores): void {
     let ignores: Ignores | undefined;
     if (this.#respectsIgnores(directory)) {
-      ignores = outer ? outer.enter(directory) : Ignores.open(directory, top);
+      ignores = outer ? enter(outer, directory) : open(directory, top);
       if (!ignores) return;
     }
     for (const entry of readdirSync(`${directory}/`, { withFileTypes: true })) {

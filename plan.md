@@ -118,7 +118,7 @@ Wasm GC が常に JS より高速とは仮定しない。auto の既定は、次
 - CLI は Cold Start を含む総実行時間の p50、VS Code は Warm Execution の p95 が 20% 以上改善する。
 - 出力が JS バックエンドと一致し、Peak RSS が 1.5 倍を超えない。
 
-既定は、対象の用途を実環境で計測できる段階で決める。CLI は計測の結果（24章の Phase 4）から Wasm GC とした。VS Code は Phase 5 で決める。それまでの VS Code と、JS API では js を使う。
+既定は、対象の用途を実環境で計測できる段階で決める。CLI は計測の結果（24章の Phase 4）から Wasm GC とした。VS Code は計測の結果（24章の Phase 5）から js とした。JS API でも js を使う。
 
 ## 6. ディレクトリ構成
 
@@ -132,14 +132,14 @@ shfex/
 │   └── bench/          # ベンチマークと Fuzz Test 用の FFI。npm には含めない
 ├── packages/
 │   ├── shfex/
-│   │   ├── src/        # engine.ts, loader.ts, types.ts, node.ts, browser.ts, cli.ts, cli/
+│   │   ├── src/        # engine.ts, loader.ts, types.ts, ignore.ts, node.ts, browser.ts, cli.ts, cli/
 │   │   ├── dist/       # core.js, core.wasm
 │   │   └── schema.json, package.json
 │   └── vscode/
-│       ├── src/        # extension.ts, diagnostics.ts, formatter.ts, worker.ts
+│       ├── src/        # extension.ts, diagnostics.ts, formatter.ts, actions.ts, settings.ts, client.ts, worker.ts など
 │       └── package.json
 ├── benchmarks/         # fixtures/, results/, benchmark.mjs, README.md
-├── tests/              # integration/, compatibility/, fuzz/
+├── tests/              # integration/, compatibility/, vscode/, fuzz/
 ├── scripts/
 ├── .github/workflows/
 └── moon.mod, package.json, README.md, plan.md, LICENSE
@@ -537,10 +537,15 @@ flowchart TD
 
 ### 実装方針
 
-- Web Extension の制約を考慮し、Node.js 固有 API への依存を最小化する。main と browser エントリーポイントの対応を検討する。
+- Web Extension の制約を考慮し、Node.js 固有 API への依存を最小化する。main と browser のエントリーポイントを分け、違いは Worker の起動と通信だけにする。
 - Engine は再利用し、毎回初期化しない。重い処理は Worker に分離する。
 - Format Document と Format on Save は CLI と同じ改行設定を使い、改行コードだけの変更もエディターに反映する。
 - JS と Wasm GC の両方を VSIX に同梱する。
+- 開いた文書は、CLI でファイルを直接指定し `--force-exclude` を付けた場合と同じ規則で扱う。ただし、未対応の方言のファイルはエラーにせず対象外とする。VS Code では Zsh や Fish なども shellscript になるため、名前からほかのシェルとわかるファイルも、方言の指定か `files.extendInclude` がなければ対象外とする。
+- 設定ファイルの誤りは、対象の文書の診断として表示する。
+- Fix All は `safe` な修正だけを適用する。`unsafe` な修正は、動作が変わりうることを示して Quick Fix で提供する。
+- 抑制コメントは、挿入後に Lint をやり直して、実際に抑制できる位置だけを候補とする。
+- エディターは改行コードを文書ごとに 1 つしか持てない。LF と CRLF が混在するファイルは、開いた時点で統一されるため、結果が CLI と異なりうる。整形結果に CRLF が残る場合（抑制範囲など）は、文書全体を CRLF のままとする。
 - ShellCheck、shfmt、MoonBit SDK のインストールや外部プロセスの起動を必要としない。
 - オフラインで動作可能とし、ワークスペースのコードを外部サービスへ送信しない。
 
@@ -1159,7 +1164,8 @@ GitHub Actions を使用する。
 
 - Pull Request: MoonBit のフォーマットチェック・型チェック・テスト、JS / Wasm GC ビルド、TypeScript の型チェック、Integration Test、Backend Parity Test、CLI の動作検証、VS Code 拡張機能のビルド検証
 - Main Branch: 全テスト、ベンチマークと結果の記録、成果物の生成
-- Release: npm パッケージの生成と npm Registry への公開、VSIX の生成と VS Code Marketplace への公開、GitHub Releases の作成、CHANGELOG の更新
+- VS Code 拡張機能の公開: main への push で、`packages/vscode` の版が未公開なら、全テストの後に Trusted Publishing（OIDC）で公開し、タグ `vscode-v<version>` と GitHub Release を作成する
+- Release: npm パッケージの生成と npm Registry への公開、GitHub Releases の作成、CHANGELOG の更新
 
 将来的には Native CLI のプラットフォーム別ビルドと配布も追加する。
 
@@ -1319,19 +1325,19 @@ OSS での検出結果と、既知の誤検出：
 
 ### Phase 5: VS Code Extension
 
-- [ ] 拡張機能プロジェクト作成
-- [ ] npm パッケージとの統合
-- [ ] リアルタイム Lint
-- [ ] Diagnostics
-- [ ] Format Document
-- [ ] Format on Save
-- [ ] Quick Fix
-- [ ] Fix All
-- [ ] Worker による処理
-- [ ] バックエンド選択
-- [ ] Web Extension 対応
-- [ ] クロスプラットフォームテスト
-- [ ] Warm Execution の計測と、VS Code の既定バックエンドの決定
+- [x] 拡張機能プロジェクト作成
+- [x] npm パッケージとの統合
+- [x] リアルタイム Lint
+- [x] Diagnostics
+- [x] Format Document
+- [x] Format on Save
+- [x] Quick Fix
+- [x] Fix All
+- [x] Worker による処理
+- [x] バックエンド選択
+- [x] Web Extension 対応
+- [x] クロスプラットフォームテスト
+- [x] Warm Execution の計測と、VS Code の既定バックエンドの決定
 - [ ] VS Code Marketplace への公開
 
 完了条件：
@@ -1339,6 +1345,19 @@ OSS での検出結果と、既知の誤検出：
 - VS Code Desktop と vscode.dev で、Lint、Format、Quick Fix が動作する。
 - 同じファイルと設定に対して、CLI と同じ結果になる。
 - 外部ツールとネットワーク接続なしで動作する。
+
+未完了の条件：
+
+- VS Code Marketplace への公開。main への push で CI が公開する。事前に Trusted Publishing のポリシーの登録が必要。拡張機能の ID は `f0reth.shfex-vscode`、版は `0.1.0` とした。
+- vscode.dev での確認。公開した拡張機能しか使えないため、同じ Web 版の VS Code を `@vscode/test-web` で動かして確認した。
+- macOS と Linux の Desktop でのテスト。`.github/workflows/ci.yml` で実行するが、push するまで動作を確認できない。
+
+検証結果（2026-12-25）：
+
+- 同じテストが、Windows の Desktop と、Web 版（Chromium、Firefox、WebKit）で通過した。Lint、Format、Fix All の結果を CLI の出力と比較し、Quick Fix、抑制コメントの挿入、Format on Save、設定の変更、バックエンドの選択も確認している。
+- 外部プロセスの起動とネットワークへの接続は、実装に含まれない。
+- VS Code の `auto` は js とした。根拠は[ベンチマーク結果](benchmarks/results/2026-12-25-phase5.md)を参照。
+- 拡張機能の初期化は、最初の Worker の起動を含めて 63 ms だった（目標は 100 ms 以内）。
 
 ### Phase 6: 高度な機能
 

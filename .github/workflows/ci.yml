@@ -1,9 +1,10 @@
-name: CI
+name: CI / Release
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,14 +16,17 @@ env:
 jobs:
   core:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # 公開する VSIX もここで作るため、npm のキャッシュを使わない（キャッシュ汚染対策）。
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-          cache: npm
       - name: Install MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
@@ -36,7 +40,25 @@ jobs:
           name: dist
           path: |
             packages/shfex/dist
+            packages/vscode/dist
             benchmarks/dist
+      - run: npm run package:vscode
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vsix
+          path: packages/vscode/shfex.vsix
+          if-no-files-found: error
+      - name: Check whether this version of the extension is released
+        id: version
+        run: |
+          version=$(node -p "require('./packages/vscode/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tag=$(git ls-remote --tags origin "refs/tags/vscode-v$version")
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ -z "$tag" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
 
   integration:
     needs: core
@@ -62,6 +84,47 @@ jobs:
         if: runner.os == 'Linux'
         run: node benchmarks/cli.mjs >> "$GITHUB_STEP_SUMMARY"
 
+  vscode:
+    needs: core
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: desktop }
+          - { os: macos-latest, target: desktop }
+          - { os: windows-latest, target: desktop }
+          - { os: ubuntu-latest, target: chromium }
+          - { os: ubuntu-latest, target: firefox }
+          - { os: ubuntu-latest, target: webkit }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist
+      - name: Install the browser
+        if: matrix.target != 'desktop'
+        run: npx playwright install --with-deps "$TARGET"
+      - name: Test on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:vscode -- "$TARGET"
+      - name: Test
+        if: runner.os != 'Linux'
+        run: npm run test:vscode -- "$TARGET"
+
   # Wasm GC に対応していない Node.js では、js にフォールバックする。
   oldest-node:
     needs: core
@@ -79,3 +142,50 @@ jobs:
       - run: |
           printf 'if a\nthen b; fi\n' | node packages/shfex/dist/cli.js format - | grep -Fx 'if a; then b; fi'
           node packages/shfex/dist/cli.js check benchmarks/fixtures/script.sh
+
+  # 公開だけを行う。リポジトリのコードは実行せず、テスト済みの VSIX をバージョン固定のツールで送る。
+  publish-vscode:
+    needs: [core, integration, vscode, oldest-node]
+    if: needs.core.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    # 同じ版を同時に公開しない。
+    concurrency:
+      group: publish-vscode
+      cancel-in-progress: false
+    permissions:
+      contents: write # GitHub Release とタグの作成
+      id-token: write # Marketplace の Trusted Publishing（OIDC）
+    env:
+      VERSION: ${{ needs.core.outputs.version }}
+    steps:
+      # 待っている間に、先行する実行が同じ版を公開した場合は何もしない。
+      - name: Check again whether this version is released
+        id: tag
+        run: |
+          tag=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/vscode-v$VERSION")
+          if [ -z "$tag" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: vsix
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Publish to VS Code Marketplace
+        if: steps.tag.outputs.release == 'true'
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath shfex.vsix
+      - name: Create GitHub Release
+        if: steps.tag.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv shfex.vsix "shfex-vscode-$VERSION.vsix"
+          gh release create "vscode-v$VERSION" "shfex-vscode-$VERSION.vsix" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "VS Code Extension v$VERSION" \
+            --generate-notes

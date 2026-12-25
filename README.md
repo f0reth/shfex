@@ -2,7 +2,7 @@
 
 MoonBit で開発中の、シェルスクリプト向け Linter / Formatter。設計と予定は [plan.md](plan.md) を参照。
 
-Phase 4（npm / CLI）までを実装した。`shfex check` と `shfex format`、JS API が動く。使い方は [packages/shfex/README.md](packages/shfex/README.md) を参照。
+Phase 5（VS Code 拡張機能）までを実装した。使い方は [CLI と JS API](packages/shfex/README.md)、[VS Code 拡張機能](packages/vscode/README.md)を参照。
 
 ## 開発
 
@@ -13,6 +13,7 @@ npm ci
 npm run build   # MoonBit を JS / Wasm GC にビルドし、TypeScript をコンパイル
 npm run check   # フォーマットと型のチェック
 npm test        # MoonBit と TypeScript のテスト（build の後に実行）
+npm run test:vscode   # 実際の VS Code でのテスト（build の後に実行。初回は VS Code をダウンロードする）
 npm run test:fuzz -- --seconds 60 --seed 2   # Fuzz Test
 npm run test:corpus   # OSS のスクリプトでの検証（初回はネットワーク接続が必要）
 npm run test:proofs   # Lean 4 による証明の検査と、モデルと実装の比較（build の後に実行）
@@ -35,13 +36,17 @@ npm run bench:cli   # CLI の総実行時間
 | `core/config` | 設定ファイルと `.editorconfig` の解釈 |
 | `core/bench` | ベンチマークと Fuzz Test 用の FFI |
 | `packages/shfex` | npm パッケージ。CLI は `src/cli.ts` と `src/cli/` |
-| `benchmarks` | [ベンチマーク](benchmarks/README.md)と結果（[コア](benchmarks/results/2026-12-24-phase3.md)、[CLI](benchmarks/results/2026-12-24-phase4.md)） |
+| `packages/vscode` | VS Code 拡張機能 |
+| `benchmarks` | [ベンチマーク](benchmarks/README.md)と結果（[コア](benchmarks/results/2026-12-24-phase3.md)、[CLI](benchmarks/results/2026-12-24-phase4.md)、[VS Code](benchmarks/results/2026-12-25-phase5.md)） |
 | `tests/integration` | JS API、CLI、設定のスキーマ、配布物、バックエンドの一致のテスト |
 | `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、変換前後の実行結果の比較、OSS のスクリプトでの検証 |
+| `tests/vscode` | VS Code の Desktop と Web で動くテストと計測 |
 | `tests/fuzz` | Fuzz Test |
 | `proofs`、`tests/proofs` | [Lean 4 による証明](proofs/README.md)と、モデルと実装の比較 |
 
 `bash -n` / `dash -n` との比較は、Bash 5 以降と dash の両方が PATH にある場合だけ実行する。`test:proofs` には [elan](https://github.com/leanprover/elan) が必要。
+
+`test:vscode` は、Web 版では `-- chromium`、`-- firefox`、`-- webkit` を付けて実行する。初回は `npx playwright install` でブラウザをインストールする。
 
 ## npm への公開
 
@@ -52,6 +57,12 @@ npm login
 npm publish -w shfex --dry-run   # 内容の確認
 npm publish -w shfex
 ```
+
+## VS Code Marketplace への公開
+
+`packages/vscode/package.json` の `version` を上げて `npm install --package-lock-only` を実行し、main に push する。[CI](.github/workflows/ci.yml) は、`vscode-v<version>` のタグがなければ、すべてのテストの後に Marketplace への公開と GitHub Release の作成を行う。
+
+公開には Trusted Publishing（OIDC）を使い、アクセストークンは保存しない。事前に Marketplace の発行者 `f0reth` の管理画面で、リポジトリ `f0reth/shfex`、ワークフロー `ci.yml`、環境 `release` のポリシーを登録する。
 
 ## ライセンス
 

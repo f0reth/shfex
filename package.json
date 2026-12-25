@@ -6,18 +6,25 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "node scripts/build-core.mjs && tsc -p packages/shfex",
-    "check": "moon fmt --check && moon check --target all --deny-warn && tsc -p tests",
+    "build": "node scripts/build-core.mjs && tsc -p packages/shfex && node scripts/build-vscode.mjs",
+    "check": "moon fmt --check && moon check --target all --deny-warn && tsc -p tests && tsc -p packages/vscode",
     "test": "moon test --target js,wasm-gc && vitest run",
+    "test:vscode": "node tests/vscode/run.mjs",
     "test:fuzz": "node tests/fuzz/fuzz.mjs",
     "test:corpus": "node tests/compatibility/corpus.mjs",
     "test:proofs": "cd proofs && lake build && node ../tests/proofs/conformance.mjs",
     "bench": "node benchmarks/benchmark.mjs",
-    "bench:cli": "node benchmarks/cli.mjs"
+    "bench:cli": "node benchmarks/cli.mjs",
+    "package:vscode": "cd packages/vscode && vsce package --no-dependencies --out shfex.vsix"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/vscode": "~1.100.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/test-web": "^0.0.81",
+    "@vscode/vsce": "^4.1.1",
     "ajv": "^8.20.0",
+    "esbuild": "^0.28.2",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }

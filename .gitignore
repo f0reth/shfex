@@ -5,3 +5,7 @@ dist/
 *.tgz
 .cache/
 .lake/
+.vscode-test/
+.vscode-test-web/
+*.vsix
+packages/vscode/.test-*/
