@@ -60,7 +60,7 @@ test "redirects" {
     golden(
       [
         "cat <in >out 2>&1 <>rw >|clob >>app", "2>&- cmd &>all &>>more", "exec {fd}<file 3<&-",
-        "cmd 2 >f a2>f", "cat <<<\"$x\" y", "{ a; } >f 2>g", "cmd < <(a | b) >(c)",
+        "cmd 3>&-2>f", "cmd 2 >f a2>f", "cat <<<\"$x\" y", "{ a; } >f 2>g", "cmd < <(a | b) >(c)",
       ],
       Bash,
     ),
@@ -73,6 +73,9 @@ test "redirects" {
       #|
       #|"exec {fd}<file 3<&-"
       #|(cmd 'exec' ({fd}< 'file') (3<& '-'))
+      #|
+      #|"cmd 3>&-2>f"
+      #|(cmd 'cmd' (3>& '-') (2> 'f'))
       #|
       #|"cmd 2 >f a2>f"
       #|(cmd 'cmd' '2' 'a2' (> 'f') (> 'f'))

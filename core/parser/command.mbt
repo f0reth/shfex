@@ -1061,7 +1061,14 @@ fn Parser::redirect(self : Parser, mode : @lexer.Mode) -> Bool {
     IoVariable => self.is_zsh()
     _ => false
   }
-  if !self.word(if is_adjacent { WordPart } else { Word }) {
+  if operator.kind is (LessAnd | GreatAnd) &&
+    self.lexer.dialect is (Bash | Bats) &&
+    self.char(word_start) == '-' {
+    // Bash の `>&-` は 1 つの演算子で、`>&-2>f` の `2` は次のリダイレクトの記述子になる。
+    let target = self.checkpoint()
+    self.push(Literal, word_start + 1)
+    ignore(self.wrap(target, Word))
+  } else if !self.word(if is_adjacent { WordPart } else { Word }) {
     self.expected("a word after the redirection operator")
   } else if operator.kind is (DLess | DLessDash) {
     let (delimiter, quoted) = unquote(

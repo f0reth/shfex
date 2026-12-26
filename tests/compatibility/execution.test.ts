@@ -99,6 +99,14 @@ echo "$a" ; cat  <<-A | tr a b ; echo   $?
   });
 });
 
+// dash は構文エラーにし、Zsh は `-2` を複製元として読む。
+test.runIf(availableShells.includes("bash"))("formatting keeps redirections right after `>&-` in bash", () => {
+  const source = "echo  hi 3>&-2>err\n(echo hi; echo no >&2)  <&-2>err2\necho a 3>&-b\n";
+  const result = execute("bash", source);
+  expect(result.stdout).toBe("hi\nhi\na b\n");
+  expect(execute("bash", format("bash", source))).toEqual(result);
+});
+
 // 元の `==` は POSIX で定義されず dash では失敗するため、修正後の結果を指定する。
 test.each(availableShells)("SH009 is fixed to work in %s", (shell) => {
   const { output } = engine.fix('#!/bin/sh\n[ "$1" == one ] && echo yes\n') as { output: string };

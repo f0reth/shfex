@@ -88,6 +88,31 @@ test "redirects" {
 }
 
 ///|
+test "redirections and words right after `>&-`" {
+  for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+    for
+      source, expected in {
+        "a  3>&-2>/dev/null": "a 3>&- 2>/dev/null\n",
+        "(a) <&-2>b": "(a) <&- 2>b\n",
+        "a 3>& -22>b": "a 3>&- 22>b\n",
+        "a 3>&-{b}>c": "a 3>&- {b}>c\n",
+        "a 3>&-\\\n2>b": "a 3>&-\\\n2>b\n",
+        "a 3>&-b": "a 3>&- b\n",
+        "a 3>&-$b": "a 3>&- $b\n",
+        "a 3>&--": "a 3>&- -\n",
+        "a 3>&-#b": "a 3>&- #b\n",
+        // `-` で始まらなければ、続きも複製元に含まれる。
+        "a 3>&1-2>b": "a 3>&1-2 >b\n",
+        "a &>-2>b": "a &>-2 >b\n",
+      } {
+      assert_eq(format(source, dialect~), expected, msg=source)
+    }
+  }
+  // Zsh は `-2` を 1 つの単語として読む。
+  assert_eq(format("a 3>&-2>b", dialect=Zsh), "a 3>&-2 >b\n")
+}
+
+///|
 test "compound commands" {
   check({
     "if a;then b;elif c;then d;else e;fi": "if a; then b; elif c; then d; else e; fi\n",
