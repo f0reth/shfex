@@ -2,7 +2,7 @@
 
 MoonBit で開発中の、シェルスクリプト向け Linter / Formatter。設計と予定は [plan.md](plan.md) を参照。
 
-Phase 6（変数とファイル間の解析、Bats、Web Playground）までと、Zsh への対応を実装した。ほかの方言の予定は [plan-dialects.md](plan-dialects.md) を参照。使い方は [CLI と JS API](packages/shfex/README.md)、[VS Code 拡張機能](packages/vscode/README.md)を参照。
+Phase 6（変数とファイル間の解析、Bats、Web Playground）までと、Zsh への対応を実装した。使い方は [CLI と JS API](packages/shfex/README.md)、[VS Code 拡張機能](packages/vscode/README.md)を参照。
 
 ## 開発
 

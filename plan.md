@@ -757,9 +757,9 @@ flowchart TD
 ## 17. 対応するシェル方言
 
 - 対応済み: POSIX sh、Bash、Bats、Zsh
-- 将来候補: mksh、ksh。文法が Bash と異なり、実際のシェルとの比較による検証も必要なため、1 つずつ対応する。計画は [plan-dialects.md](plan-dialects.md) を参照
+- 将来候補: mksh、ksh。文法が Bash と異なり、実際のシェルとの比較による検証も必要なため、1 つずつ対応する
 - dash 固有の拡張は、`local` を POSIX sh で報告しないことで対応し、独立した方言にはしない
-- Fish は文法の違いが大きいため、専用の Parser を作る（同じ計画書を参照）
+- Fish は文法の違いが大きいため、専用の Parser を作る
 
 ### 方言の判定方法
 
@@ -1433,7 +1433,7 @@ OSS での検出結果と、既知の誤検出：
 - [x] 追加 Lint Rules（SH016〜SH022。18章）
 - [x] Bats への対応（17章）
 - [x] Zsh への対応（17章）
-- [ ] mksh、ksh、Fish への対応（[計画書](plan-dialects.md)）
+- [ ] mksh、ksh、Fish への対応
 - [x] Web Playground
 - [ ] Web Playground の公開
 - [x] Language Server の必要性を検討（作らない）
@@ -1451,7 +1451,7 @@ OSS での検出結果と、既知の誤検出：
 検証結果（2026-12-25）：
 
 - OSS のスクリプト 3,434 本（うち Bats 537 本）で、`bash -n` / `dash -n` との食い違い、整形と修正の失敗はなかった。
-- 同じスクリプトでの追加ルールの検出は、SH016 が 185 件、SH017 が 6 件、SH018 が 1 件、SH020 が 2 件、ほかは 0 件。SH016 の大半は、dokku の `declare desc="..."` という、使われない説明用の変数だった。SH017 の 1 件（nvm の補完スクリプト）は、Zsh の変数を参照しているための誤検出。Zsh の検証結果は[計画書](plan-dialects.md)に記録した。
+- 同じスクリプトでの追加ルールの検出は、SH016 が 185 件、SH017 が 6 件、SH018 が 1 件、SH020 が 2 件、ほかは 0 件。SH016 の大半は、dokku の `declare desc="..."` という、使われない説明用の変数だった。SH017 の 1 件（nvm の補完スクリプト）は、Zsh の変数を参照しているための誤検出。
 - 同じ Playground のテストが、Chromium、Firefox、WebKit で、両方のバックエンドで通過した。
 - 1,000 行の Lint の p95 は、変数の解析を加えて js で 2.51 ms から 3.99 ms、wasm で 1.90 ms から 2.76 ms になった（15章の目標は 30 ms 以内）。`source` を多用する git のリポジトリの 1,310 本では、合計が wasm で 0.25 秒から 3.5 秒に増えた。詳細は[ベンチマーク結果](benchmarks/results/2026-12-25-phase6.md)を参照。
 
