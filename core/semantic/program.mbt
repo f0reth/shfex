@@ -24,12 +24,26 @@ enum Access {
 }
 
 ///|
+/// 変数の型。Zsh では、引用しない `$name` が展開される引数の数を左右する。
+#derive(Eq, Hash)
+pub(all) enum Shape {
+  Scalar
+  Array
+  Associative
+  /// `Array` か `Associative`。どちらかは、実行順によって決まる。
+  AnyArray
+  Unknown
+}
+
+///|
 pub struct Reference {
   name : String
   /// 読み込んだファイルの参照では、対象のファイルで読み込むコマンドの範囲。
   start : Int32
   end : Int32
   priv access : Access
+  /// 代入か宣言が決める型。型を変えなければ None。
+  priv shape : Shape?
   /// 属する関数。`Program::routines` の番号。
   priv routine : Int32
   /// 同じ関数の中で、これを含む最も内側のパイプラインの終わり。なければ -1。
@@ -139,6 +153,60 @@ fn Program::visibility(self : Program) -> (Int32, Int32) -> Bool {
 }
 
 ///|
+/// `definition` での代入か宣言が、同じ名前の `read` の値になりうる。
+fn Program::reaches(
+  self : Program,
+  is_visible : (Int32, Int32) -> Bool,
+  definition : Reference,
+  read : Reference,
+) -> Bool {
+  let owner = self.owner(definition)
+  if read.is_local && read.routine != owner {
+    // 呼び出し先での代入は、呼び出し元のローカル変数に届く。
+    owner == GLOBAL && is_visible(read.routine, definition.routine)
+  } else {
+    is_visible(owner, read.routine)
+  }
+}
+
+///|
+/// 対象のファイルの `start` にある参照での、変数の型。実行順は追わず、値になりうる代入の型が
+/// すべて同じときだけ確定する。
+pub fn Program::shape(self : Program, start : Int32) -> Shape {
+  guard !self.is_opaque &&
+    self.references
+    .iter()
+    .find_first(reference => {
+      !reference.is_included &&
+      reference.start == start &&
+      reference.access is (Read | Optional)
+    })
+    is Some(read) &&
+    // `path` などの型は、代入しても変わらない。
+    !self.is_predefined(read.name) else {
+    return Unknown
+  }
+  let is_visible = self.visibility()
+  let mut result : Shape? = None
+  for reference in self.references {
+    guard reference.name == read.name &&
+      reference.shape is Some(shape) &&
+      self.reaches(is_visible, reference, read) else {
+      continue
+    }
+    result = match (result, shape) {
+      (None, shape) => Some(shape)
+      (Some(known), shape) if known == shape => Some(known)
+      // `name=(...)` は、連想配列として宣言した後なら連想配列、そうでなければ配列になる。
+      (Some(Array | Associative | AnyArray), Array | Associative) =>
+        Some(AnyArray)
+      _ => return Unknown
+    }
+  }
+  result.unwrap_or(Unknown)
+}
+
+///|
 /// 名前ごとの、`access` を満たす参照。
 fn Program::index(
   self : Program,
@@ -201,14 +269,7 @@ pub fn Program::unused(
     let is_used = reads
       .get(name)
       .unwrap_or([])
-      .any(read => {
-        if read.is_local && read.routine != owner {
-          // 呼び出し先での代入は、呼び出し元のローカル変数に届く。
-          owner == GLOBAL && is_visible(read.routine, reference.routine)
-        } else {
-          is_visible(owner, read.routine)
-        }
-      })
+      .any(read => self.reaches(is_visible, reference, read))
     if !is_used {
       unused.push(reference)
     }

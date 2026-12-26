@@ -68,6 +68,7 @@ priv struct Load {
 priv struct LoadedAssignment {
   name : String
   access : Access
+  shape : Shape?
   /// 読み込むファイルの中のパイプラインとサブシェルに含まれる。
   is_in_pipeline : Bool
   is_in_subshell : Bool
@@ -185,6 +186,7 @@ fn Collector::range(self : Collector, node : @syntax.Node) -> (Int32, Int32) {
 }
 
 ///|
+/// `shape` を省略した代入の型は、わからないものとする。
 fn Collector::add(
   self : Collector,
   scope : Scope,
@@ -192,6 +194,11 @@ fn Collector::add(
   name : String,
   start : Int32,
   end : Int32,
+  shape~ : Shape? = if access is (Write | Placeholder) {
+    Some(Unknown)
+  } else {
+    None
+  },
 ) -> Unit {
   let { routine, pipeline_end, subshell, } = scope
   // 文字列の中の参照は、関数を抜けた後に評価されることがある。
@@ -206,6 +213,7 @@ fn Collector::add(
     start,
     end,
     access,
+    shape,
     routine,
     pipeline_end,
     subshell,
@@ -249,7 +257,7 @@ fn Collector::visit(
     SimpleCommand => self.simple_command(node, scope)
     ForClause | SelectClause => {
       for name in @ast.ForClause(node).names() {
-        self.target(self.argument(name.0), scope)
+        self.target(self.argument(name.0), scope, shape=Scalar)
       }
       self.children(node, scope)
     }
@@ -644,7 +652,7 @@ fn Collector::expression(
 ///|
 /// コマンドの引数か、その一部。
 priv struct Argument {
-  /// 引用符とエスケープを除いた内容。展開は書かれたまま残す。
+  /// `Word::unquoted` の結果。
   text : String
   start : Int32
   end : Int32
@@ -652,27 +660,11 @@ priv struct Argument {
 
 ///|
 fn Collector::argument(self : Collector, word : @syntax.Node) -> Argument {
-  let { source, .. } = self
-  let text = StringBuilder()
-  fn write(node : @syntax.Node) {
-    for child in node.children {
-      match child {
-        Token({ kind: SingleQuoted, start, end, }) =>
-          text.write_view(source[start + 1:end - 1])
-        // `$'...'` の中のエスケープは、そのまま残す。
-        Token({ kind: AnsiQuoted, start, end, }) =>
-          text.write_view(source[start + 2:end - 1])
-        Token({ kind: Escape, start, end, }) =>
-          text.write_view(source[start + 1:end])
-        Token({ kind: DoubleQuote | LineContinuation, .. }) => ()
-        Node({ kind: DoubleQuoted, .. } as node) => write(node)
-        _ => text.write_view(source[child.start():child.end()])
-      }
-    }
+  {
+    text: @ast.Word(word).unquoted(self.source),
+    start: word.start,
+    end: word.end,
   }
-
-  write(word)
-  { text: text.to_string(), start: word.start, end: word.end, }
 }
 
 ///|
@@ -682,6 +674,7 @@ fn Collector::operand(
   argument : Argument,
   scope : Scope,
   access : Access,
+  shape? : Shape,
 ) -> Bool {
   let { text, start, end: argument_end, } = argument
   let end = name_end(text, 0)
@@ -700,7 +693,11 @@ fn Collector::operand(
   } else {
     argument_end
   }
-  self.add(scope, access, name, start, end)
+  if shape is Some(_) {
+    self.add(scope, access, name, start, end, shape~)
+  } else {
+    self.add(scope, access, name, start, end)
+  }
   true
 }
 
@@ -710,8 +707,9 @@ fn Collector::target(
   self : Collector,
   argument : Argument,
   scope : Scope,
+  shape~ : Shape = Unknown,
 ) -> Unit {
-  if !self.operand(argument, scope, Placeholder) {
+  if !self.operand(argument, scope, Placeholder, shape~) {
     self.program.is_opaque = true
   }
 }
@@ -740,11 +738,22 @@ fn Collector::assigned(
   scope : Scope,
   access : Access,
 ) -> Unit {
-  if @ast.Assignment(node).name() is Some(name) {
+  let assignment = @ast.Assignment(node)
+  if assignment.name() is Some(name) {
     let text = name.text(self.source).to_owned()
+    let shape : Shape? = if assignment.subscript() is Some(_) {
+      None
+    } else if assignment.elements() is Some(_) {
+      Some(Array)
+    } else if assignment.operator() is Some(operator) &&
+      operator.text(self.source) == "+=" {
+      None
+    } else {
+      Some(Scalar)
+    }
     // Zsh では、位置パラメータにも代入できる。
     if is_name(text) {
-      self.add(scope, access, text, name.start, name.end)
+      self.add(scope, access, text, name.start, name.end, shape~)
     }
   }
 }
@@ -918,11 +927,17 @@ fn Collector::command(
         self.load(node, target, scope)
       }
     Some("set") => {
+      if self.dialect is Zsh &&
+        self.options(arguments, option => option == 'A').0
+        is [.., ('A', Some(name))] {
+        // `set -A name value...` は、配列に代入する。
+        self.target(name, scope, shape=Array)
+      }
       let arguments = unquoted()
-      if set_option(arguments, 'a', "allexport") is Some(true) {
+      if set_option(arguments, Some('a'), "allexport") is Some(true) {
         program.exports_all = true
       }
-      if set_option(arguments, 'm', "monitor") is Some(is_monitor) {
+      if set_option(arguments, Some('m'), "monitor") is Some(is_monitor) {
         program.options = { ..program.options, is_monitor, }
       }
     }
@@ -1139,10 +1154,19 @@ fn Collector::declaration(
     if is_arithmetic {
       self.integers.insert(name)
     }
+    let shape : Shape? = if flags.contains("A") {
+      Some(Associative)
+    } else if flags.contains("a") {
+      Some(Array)
+    } else {
+      None
+    }
     if argument.kind is Assignment {
       self.assignment(argument, scope, Write, is_arithmetic~)
-    } else if !(keyword is ("export" | "readonly")) {
-      self.add(scope, Declare, name, start, end)
+    }
+    if shape is Some(_) ||
+      !(argument.kind is Assignment || keyword is ("export" | "readonly")) {
+      self.add(scope, Declare, name, start, end, shape~)
     }
   }
   // `local x=1 y=$x` の `$x` は、宣言より先に展開される。
@@ -1305,7 +1329,7 @@ fn Collector::visit_once(
   }
   if self.loads.get(key) is Some({ assignments, options, }) {
     for assignment in assignments {
-      let { name, access, is_in_pipeline, is_in_subshell, } = assignment
+      let { name, access, shape, is_in_pipeline, is_in_subshell, } = assignment
       let scope = {
         routine,
         pipeline_end: if is_in_pipeline {
@@ -1319,7 +1343,7 @@ fn Collector::visit_once(
           subshell
         },
       }
-      self.add(scope, access, name, start, end)
+      self.add(scope, access, name, start, end, shape~)
     }
     program.options = options
     return
@@ -1333,6 +1357,7 @@ fn Collector::visit_once(
       assignments.insert({
         name: reference.name,
         access: reference.access,
+        shape: reference.shape,
         is_in_pipeline: reference.pipeline_end != pipeline_end,
         is_in_subshell: reference.subshell != subshell,
       })

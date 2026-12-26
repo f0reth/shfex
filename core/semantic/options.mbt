@@ -2,11 +2,11 @@
 /// `set` と `shopt` の引数の解釈。
 
 ///|
-/// `set` の引数が、1 文字では `flag`、`-o` では `name` で表すオプションを有効にするか無効にするか。
+/// `set` の引数が、1 文字では `flag`（なければ None）、`-o` では `name` で表すオプションを有効にするか無効にするか。
 /// 変更しなければ None。オプションでない引数からは、位置パラメータになる。
 pub fn set_option(
   arguments : ArrayView[StringView],
-  flag : UInt16,
+  flag : UInt16?,
   name : String,
 ) -> Bool? {
   let mut state = None
@@ -17,7 +17,7 @@ pub fn set_option(
     i += 1
     let is_enabled = option[0] == '-'
     for unit in option[1:].code_units() {
-      if unit == flag {
+      if Some(unit) == flag {
         state = Some(is_enabled)
       } else if unit == 'o' && i < arguments.length() && !is_flags(arguments[i]) {
         // `-o` と `+o` は、次の引数の名前を使う。

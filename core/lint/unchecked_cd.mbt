@@ -14,9 +14,9 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
   match context.command_name(node) {
     Some("set") => context.track_errexit(node)
     Some("setopt" | "unsetopt" as name) if context.options.dialect is Zsh => {
-      let has_errexit = @ast.SimpleCommand(node)
-        .arguments()
-        .any(word => @semantic.is_option(context.text(word), "errexit"))
+      let has_errexit = argument_texts(context.source, node).any(argument => {
+        @semantic.is_option(argument, "errexit")
+      })
       if has_errexit {
         // 関数の中などで変更すると、以降の状態は判断できない。
         context.errexit = if name == "setopt" &&
@@ -31,7 +31,10 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
     // Bash は、これがなければコマンド置換の中で errexit を解除する。
     Some("shopt") =>
       match
-        @semantic.shopt_option(context.argument_texts(node), "inherit_errexit") {
+        @semantic.shopt_option(
+          argument_texts(context.source, node),
+          "inherit_errexit",
+        ) {
         Some(true) =>
           if context.ancestors.length() == 1 {
             context.inherits_errexit = true
@@ -94,7 +97,7 @@ fn Context::is_subshell(self : Context, node : @syntax.Node) -> Bool {
 ///|
 /// `set` の引数が errexit を有効にするか無効にするか。変更しなければ None。
 fn errexit_option(arguments : Array[StringView]) -> Bool? {
-  @semantic.set_option(arguments, 'e', "errexit")
+  @semantic.set_option(arguments, Some('e'), "errexit")
 }
 
 ///|
@@ -150,7 +153,7 @@ fn Context::errexit_before(
       }
       if self.command_name(command) is Some("set") &&
         !is_background(list, command) &&
-        errexit_option(self.argument_texts(command)) is Some(is_enabled) {
+        errexit_option(argument_texts(self.source, command)) is Some(is_enabled) {
         state = Some(is_enabled)
       }
     }
@@ -161,7 +164,7 @@ fn Context::errexit_before(
 ///|
 /// `set` による errexit の変更を記録する。一度でも無効化されたら、以降は判断できないとみなす。
 fn Context::track_errexit(self : Context, node : @syntax.Node) -> Unit {
-  match errexit_option(self.argument_texts(node)) {
+  match errexit_option(argument_texts(self.source, node)) {
     Some(false) => self.errexit = None
     Some(true) =>
       if self.errexit is Some(false) && self.ancestors.length() == 1 {

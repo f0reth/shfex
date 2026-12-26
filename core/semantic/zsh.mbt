@@ -176,13 +176,14 @@ fn Collector::zsh_command(
   arguments : ArrayView[@syntax.Node],
   scope : Scope,
 ) -> Bool {
-  let text = (word : @syntax.Node) => self.source[word.start:word.end]
   match name {
     "integer" | "float" => self.declaration(name, arguments, scope)
     // 引数の内容に応じて、複数の変数を設定する。
     "zparseopts" => self.program.is_opaque = true
     "setopt" =>
-      if arguments.any(argument => is_option(text(argument), "allexport")) {
+      if arguments.any(argument => {
+          is_option(self.argument(argument).text, "allexport")
+        }) {
         self.program.exports_all = true
       }
     _ => return false

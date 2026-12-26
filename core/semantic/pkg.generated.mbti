@@ -11,7 +11,7 @@ pub fn analyze(String, @parser.Parsed, @syntax.Dialect, String?, Map[String, Str
 
 pub fn is_option(StringView, String) -> Bool
 
-pub fn set_option(ArrayView[StringView], UInt16, String) -> Bool?
+pub fn set_option(ArrayView[StringView], UInt16?, String) -> Bool?
 
 pub fn shopt_option(ArrayView[StringView], String) -> Bool?
 
@@ -28,6 +28,7 @@ pub struct Program {
 }
 pub fn Program::is_variable(Self, String) -> Bool
 pub fn Program::lost(Self) -> Array[Reference]
+pub fn Program::shape(Self, Int32) -> Shape
 pub fn Program::undefined(Self) -> Array[Reference]
 pub fn Program::unused(Self, Bool) -> Array[Reference]
 
@@ -36,6 +37,15 @@ pub struct Reference {
   start : Int32
   end : Int32
   // private fields
+}
+
+#derive(Eq, Hash)
+pub(all) enum Shape {
+  Scalar
+  Array
+  Associative
+  AnyArray
+  Unknown
 }
 
 // Type aliases

@@ -714,6 +714,31 @@ pub fn Word::literal(self : Word, source : String) -> StringView? {
 }
 
 ///|
+/// 引用符とエスケープを除いた内容。展開は書かれたまま残す。
+pub fn Word::unquoted(self : Word, source : String) -> String {
+  let text = StringBuilder()
+  fn write(node : @syntax.Node) {
+    for child in node.children {
+      match child {
+        Token({ kind: SingleQuoted, start, end, }) =>
+          text.write_view(source[start + 1:end - 1])
+        // `$'...'` の中のエスケープは、そのまま残す。
+        Token({ kind: AnsiQuoted, start, end, }) =>
+          text.write_view(source[start + 2:end - 1])
+        Token({ kind: Escape, start, end, }) =>
+          text.write_view(source[start + 1:end])
+        Token({ kind: DoubleQuote | LineContinuation, .. }) => ()
+        Node({ kind: DoubleQuoted, .. } as node) => write(node)
+        _ => text.write_view(source[child.start():child.end()])
+      }
+    }
+  }
+
+  write(self.0)
+  text.to_string()
+}
+
+///|
 /// 名前の前の `#`（長さ）または `!`（間接参照）。
 pub fn ParameterExpansion::prefix(self : ParameterExpansion) -> @syntax.Token? {
   for child in self.0.children {

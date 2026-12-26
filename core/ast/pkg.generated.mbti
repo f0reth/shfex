@@ -150,6 +150,7 @@ pub fn TestDefinition::name(Self) -> @syntax.Token?
 pub(all) struct Word(@syntax.Node)
 pub fn Word::literal(Self, String) -> StringView?
 pub fn Word::parts(Self) -> Array[WordPart]
+pub fn Word::unquoted(Self, String) -> String
 
 pub(all) enum WordPart {
   Literal(@syntax.Token)

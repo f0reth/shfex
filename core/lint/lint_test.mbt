@@ -261,7 +261,7 @@ test "SH005 unchecked-cd" {
     "cd a || exit\nb", "cd a && b\nc", "if cd a; then b; fi", "while ! cd a; do b; done",
     "cd a", "f() { cd a; }\nb", "x=$(cd a)\nb", "(cd a) && b", "{ cd a; } || b\nc",
     "cd a | b\nc", "cd a & b", "cd /\nb", "set -e\ncd a\nb", "set -euo pipefail\ncd a\nb",
-    "set -o errexit\ncd a\nb", "#!/bin/sh -e\ncd a\nb", "#!/usr/bin/env -S bash -eu\ncd a\nb",
+    "set -o errexit\ncd a\nb", "set '-e'\ncd a\nb", "#!/bin/sh -e\ncd a\nb", "#!/usr/bin/env -S bash -eu\ncd a\nb",
     "echo cd a\nb", "set -e\n(cd a; b)\nc", "set -e\na && { cd b; c; }", "set -e\nif a; then cd b; c; fi",
     "set -e\nwhile a; do cd b; c; done", "x=$(set -e; cd a; b)", "set -e\nshopt -s inherit_errexit\nx=$(cd a; b)",
     "set -o pipefail -e\ncd a\nb", "set +e -e\ncd a\nb", "set -o -e\ncd a\nb", "set -e\nset +e &\ncd a\nb",
@@ -377,8 +377,8 @@ test "SH012 masked-exit-status" {
 test "SH013 dangerous-rm" {
   check_all("SH013", {
     "rm -r \"$a/\"*": ["\"$a/\"* ?> rm -r \"${a:?}/\"*"],
-    "rm -fR $a/": ["$a/ ?> rm -fR ${a:?}/"],
-    "rm --recursive ${a}/*": ["${a}/* ?> rm --recursive ${a:?}/*"],
+    "rm -fR $a/": ["$a/ ?> rm -fR \"${a:?}\"/"],
+    "rm --recursive ${a}/*": ["${a}/* ?> rm --recursive \"${a:?}\"/*"],
     "rm -rf -- \"$1/usr\"": ["\"$1/usr\" ?> rm -rf -- \"${1:?}/usr\""],
     "rm -r $a$b/*": ["$a$b/*"],
     "rm -r ${a%/}/*": ["${a%/}/*"],
@@ -397,12 +397,43 @@ test "SH013 dangerous-rm" {
     // コマンドは、何も出力しないことがある。
     "rm -r \"${a:-$(b)}/\"*": ["\"${a:-$(b)}/\"*"],
     "rm -r ${a:-`b`}/": ["${a:-`b`}/"],
+    // 引数や要素がなければ空になる。複数の引数になる展開は、自動修正しない。
+    "rm -rf \"$@\"/*": ["\"$@\"/*"],
+    "rm -rf $*/": ["$*/"],
+    "rm -rf \"${@}\"/*": ["\"${@}\"/*"],
+    "rm -rf \"${@%/}\"/*": ["\"${@%/}\"/*"],
+    "rm -rf \"${a[@]}\"/*": ["\"${a[@]}\"/*"],
+    "rm -rf \"${a[*]}/usr\"": ["\"${a[*]}/usr\""],
+    "rm -rf \"${a[0]}\"/*": ["\"${a[0]}\"/* ?> rm -rf \"${a[0]:?}\"/*"],
+    "rm -rf ${a[$i]}/": ["${a[$i]}/ ?> rm -rf \"${a[$i]:?}\"/"],
+    "rm -rf \"${a[0]:-}\"/*": ["\"${a[0]:-}\"/*"],
+    "rm -rf \"${a:-$@}\"/*": ["\"${a:-$@}\"/*"],
+    // ほかに空でない引数があれば、`:?` などは失敗せず、空の引数が残る。
+    "rm -rf \"${@:?}\"/*": ["\"${@:?}\"/*"],
+    "rm -rf \"${a[@]:?}\"/*": ["\"${a[@]:?}\"/*"],
+    "rm -rf ${*:?}/*": ["${*:?}/*"],
+    "rm -rf \"${@:-b}\"/*": ["\"${@:-b}\"/*"],
+    "rm -rf \"${@:2}\"/*": ["\"${@:2}\"/*"],
+    // 全体を引用すると、`'` の意味が変わる。
+    "rm -rf ${a['b']}/*": ["${a['b']}/*"],
+    // Zsh と異なり、1 つの要素を指す。
+    "rm -rf ${a[1,2]}/*": ["${a[1,2]}/* ?> rm -rf \"${a[1,2]:?}\"/*"],
+    // `.`、`..`、連続する `/` を除くと、ルート直下になる。
+    "rm -rf \"$a\"/./*": ["\"$a\"/./* ?> rm -rf \"${a:?}\"/./*"],
+    "rm -rf $a//.//usr/": ["$a//.//usr/ ?> rm -rf \"${a:?}\"//.//usr/"],
+    "rm -rf $a/../*": ["$a/../* ?> rm -rf \"${a:?}\"/../*"],
+    "rm -rf $a/b/../usr/*": ["$a/b/../usr/* ?> rm -rf \"${a:?}\"/b/../usr/*"],
   })
   check_none("SH013", [
     "rm \"$a/\"*", "rm -r \"$a\"", "rm -r \"$a/b\"", "rm -r \"${a:?}/\"*", "rm -r \"${a:-b}/\"*",
     "rm -r ${a:-b$c}/", "rm -r ${a:=\"b\"}/", "rm -r ${a:-$HOME}/", "rm -r x$a/*",
     "rm -r ${a:-$(pwd)}/", "rm -r ${a:-b$(c)}/", "rm -r ${a:+$a/}*", "rm -r \"$HOME/\"*",
-    "rm -r \"$a/*\"", "rm -- -r $a/", "echo rm -r $a/",
+    "rm -r \"$a/*\"", "rm -- -r $a/", "echo rm -r $a/", "rm -r \"$@\"", "rm -r \"$@/b\"",
+    "rm -r \"${*:?}\"/*", "rm -r \"${a[*]:?}\"/*", "rm -r \"${a[@]}\"", "rm -r \"${a[0]:?}\"/*",
+    "rm -r \"${a[0]}/b\"", "rm -r ${#a[@]}/*", "rm -r ${!a[@]}/*", "rm -r \"$a\"/./b",
+    "rm -r $a/usr/../b/*",
+    // `rm` が拒否する。
+     "rm -r $a/.", "rm -r $a/usr/../",
   ])
 }
 
@@ -1058,7 +1089,17 @@ test "Zsh" {
         "[ a \"==\" b ]": [],
       },
       "SH012": { "integer a=$(b)": ["a=$(b)"], "local a=$b": [] },
-      "SH013": { "rm -rf $a/*": ["$a/* ?> rm -rf ${a:?}/*"] },
+      "SH013": {
+        "rm -rf $a/*": ["$a/*"],
+        "rm -rf $1/*": ["$1/* ?> rm -rf \"${1:?}\"/*"],
+        "rm -rf \"$a\"/*": ["\"$a\"/* ?> rm -rf \"${a:?}\"/*"],
+        "rm -rf $@/*": ["$@/*"],
+        "rm -rf \"${a[1]}\"/*": ["\"${a[1]}\"/* ?> rm -rf \"${a[1]:?}\"/*"],
+        "rm -rf ${a[1,2]}/*": ["${a[1,2]}/*"],
+        "rm -rf \"${@:?}\"/*": ["\"${@:?}\"/*"],
+        "rm -rf $a[1]/*": ["$a[1]/*"],
+        "rm -rf $a[@]/*": ["$a[@]/*"],
+      },
       "SH020": { "() { return\na }": ["a"] },
       "SH021": { "$a=1": ["$a ?> a=1"] },
       "SH022": { "a = 1; echo $a": ["a ="], "a =b; echo $a": [] },
@@ -1067,6 +1108,148 @@ test "Zsh" {
       assert_eq(check(code, source, dialect=Zsh), expected, msg=source)
     }
   }
+}
+
+///|
+/// 引用しない `$a` が複数の引数になるのは、配列のときだけ。
+test "SH013 Zsh shapes" {
+  let paths = ["$a/*", "${a}/*", "${a:?}/*", "${a[1,2]}/*", "${a[1,2]:?}/*"]
+  // 報告しない、`:?` への修正を付ける、診断だけ。
+  let scalar = ["$a/* fix", "${a}/* fix", "${a[1,2]}/* fix"]
+  let array = paths
+  let associative = ["$a/*", "${a}/*", "${a:?}/*", "${a[1,2]}/* fix"]
+  let any_array = ["$a/*", "${a}/*", "${a:?}/*", "${a[1,2]}/*"]
+  let unknown = ["$a/*", "${a}/*", "${a[1,2]}/*"]
+  for
+    source, expected in {
+      "a=(b \"\"); @": array,
+      "a=(); a+=(b); @": array,
+      "typeset -a a; @": array,
+      "local -Ua a=(b); @": array,
+      "set -A a b c; @": array,
+      "typeset -A a; @": associative,
+      "typeset -A a; a=(b c); @": any_array,
+      "a=(b \"\"); @; unset a; typeset -A a": any_array,
+      "typeset -A a; a=(b c); a=(d e); @": any_array,
+      "typeset -A a; a=(b c); a=d; @": unknown,
+      "a=b; @": scalar,
+      "a=$1; a+=b; @": scalar,
+      "typeset a=b; @": scalar,
+      "for a in b; do @; done": scalar,
+      "f() { local a; a=$1; @ }": scalar,
+      "@": unknown,
+      "a+=b; @": unknown,
+      "a[1]=b; @": unknown,
+      "read a; @": unknown,
+      "a=b; eval c; @": unknown,
+      "a=b; a=(c); @": unknown,
+      "typeset -a a; a=b; @": unknown,
+      "if b; then a=c; else a=(d); fi; @": unknown,
+      // 他の関数のローカル変数は、呼び出す関数でだけ見える。
+      "f() { local a=(b) }; g() { local a=c; @ }": scalar,
+      "f() { local -a a }; a=c; @": scalar,
+      "f() { local a=(b); g }; g() { @ }": array,
+      "f() { local a=(b); g }; g() { @ }; a=c": unknown,
+      "f() { a=(b) }; a=c; @": unknown,
+    } {
+    let actual = []
+    for path in paths {
+      let code = source.replace(old="@", new="rm -rf \{path}")
+      for diagnostic in check("SH013", code, dialect=Zsh) {
+        actual.push(
+          if diagnostic.contains(" ?> ") {
+            "\{path} fix"
+          } else {
+            path
+          },
+        )
+      }
+    }
+    assert_eq(actual, expected, msg=source)
+  }
+  // 引用すると、1 つの引数に結合される。
+  for path in ["\"${a:?}\"/*", "\"${a[1,2]:?}\"/*"] {
+    assert_eq(check("SH013", "a=(b); rm -rf \{path}", dialect=Zsh), [])
+  }
+  // 読み込むファイルの代入も調べる。
+  let source = "source ./x.zsh; rm -rf ${a:?}/*"
+  let lint = sources => {
+    run(
+      source,
+      code => code == "SH013",
+      dialect=Zsh,
+      filename="bin/main.zsh",
+      sources~,
+    )
+  }
+  assert_eq(lint(Map([])).missing_sources, ["bin/x.zsh"])
+  assert_eq(lint({ "bin/x.zsh": Some("a=(b)") }).diagnostics.length(), 1)
+  assert_eq(lint({ "bin/x.zsh": Some("a=b") }).diagnostics.length(), 0)
+}
+
+///|
+/// `KSH_ARRAYS` が有効なら、引用も添字もない `$a` は先頭の要素だけになる。
+test "SH013 Zsh KSH_ARRAYS" {
+  let paths = [
+    "$a/*", "${a}/*", "${a:?}/*", "${a[@]:?}/*", "${a[0,1]:?}/*", "${a[0]:?}/*",
+    "$a[1]/*", "$@/*",
+  ]
+  let all = ["${a[@]:?}/*", "${a[0,1]:?}/*"]
+  let on = ["$a/* fix", "${a}/* fix", ..all, "$@/*"]
+  let off = ["$a/*", "${a}/*", "${a:?}/*", ..all, "$a[1]/*", "$@/*"]
+  let unknown = ["$a/*", "${a}/*", ..all, "$a[1]/*", "$@/*"]
+  for
+    source, expected in {
+      "@": off,
+      "setopt KSH_ARRAYS; @": on,
+      "setopt err_exit ksharrays; @": on,
+      "set -o ksharrays; @": on,
+      "unsetopt NO_KSH_ARRAYS; @": on,
+      "emulate -L ksh; @": on,
+      "emulate ksh -c b; @": off,
+      "@; setopt KSH_ARRAYS": off,
+      "setopt KSH_ARRAYS; unsetopt KSH_ARRAYS; @": off,
+      "setopt KSH_ARRAYS; setopt NO_KSH_ARRAYS; @": off,
+      "setopt KSH_ARRAYS; set +o ksharrays; @": off,
+      "setopt KSH_ARRAYS; set -o noksharrays; @": off,
+      "setopt KSH_ARRAYS; emulate zsh; @": off,
+      // 引用した名前。
+      "setopt KSH_ARRAYS; unsetopt 'KSH_ARRAYS'; @": off,
+      "setopt KSH_ARRAYS; unsetopt \"KSH\"_\\ARRAYS; @": off,
+      "setopt KSH_ARRAYS; set '+o' \"ksharrays\"; @": off,
+      "setopt KSH_ARRAYS; emulate 'zsh'; @": off,
+      // サブシェルの中の変更は、外側に影響しない。
+      "(setopt KSH_ARRAYS); @": off,
+      "(setopt KSH_ARRAYS; @)": on,
+      "setopt KSH_ARRAYS; (unsetopt KSH_ARRAYS); @": on,
+      // 実行されるとは限らない。
+      "if b; then setopt KSH_ARRAYS; fi; @": unknown,
+      "if b; then setopt KSH_ARRAYS; @; fi": on,
+      "b && setopt KSH_ARRAYS; @": unknown,
+      "f() { setopt KSH_ARRAYS }; f; @": unknown,
+      // 関数は、呼び出したときの状態で実行する。
+      "f() { @ }; setopt KSH_ARRAYS; f": unknown,
+      "f() { emulate -L zsh; @ }; setopt KSH_ARRAYS; f": off,
+      "setopt KSH_ARRAYS; f() { b }; @": on,
+    } {
+    let actual = []
+    for path in paths {
+      let code = "a=(b); " + source.replace(old="@", new="rm -rf \{path}")
+      for diagnostic in check("SH013", code, dialect=Zsh) {
+        actual.push(
+          if diagnostic.contains(" ?> ") {
+            "\{path} fix"
+          } else {
+            path
+          },
+        )
+      }
+    }
+    assert_eq(actual, expected, msg=source)
+  }
+  // 文字列は、状態がわからなくても 1 つの引数になる。
+  let source = "a=b; if c; then setopt KSH_ARRAYS; fi; rm -rf $a/*"
+  assert_true(check("SH013", source, dialect=Zsh)[0].contains(" ?> "))
 }
 
 ///|

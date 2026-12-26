@@ -28,7 +28,8 @@ fn Variables::analyze(
       is_unused_enabled ||
       is_undefined_enabled ||
       is_lost_enabled ||
-      is_enabled("SH022")
+      is_enabled("SH022") ||
+      (dialect is Zsh && is_enabled("SH013"))
     ) else {
     return { program: None, unused: [], undefined: [], lost: [], }
   }

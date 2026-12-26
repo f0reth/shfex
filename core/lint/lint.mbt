@@ -40,6 +40,10 @@ priv struct Context {
   mut errexit : Bool?
   /// コマンド置換が errexit を引き継ぐ（SH005）。
   mut inherits_errexit : Bool
+  /// Zsh の `KSH_ARRAYS` をどこかで有効にする。
+  uses_ksh_arrays : Bool
+  /// `KSH_ARRAYS` が有効か。判断できなければ None。
+  mut ksh_arrays : Bool?
 }
 
 ///|
@@ -102,6 +106,9 @@ pub fn lint(
     is_sourced,
     errexit: Some(false),
     inherits_errexit: options.dialect is (Posix | Zsh),
+    uses_ksh_arrays: options.dialect is Zsh &&
+    changes_ksh_arrays(source, parsed.root, is_enabled => is_enabled),
+    ksh_arrays: Some(false),
   }
   let enabled = rules.filter(rule => (options.is_enabled)(rule.code))
   context.visit(enabled, parsed.root)
@@ -171,7 +178,8 @@ fn Context::visit(
     return
   }
   let is_subshell = self.is_subshell(node)
-  let { errexit, inherits_errexit, .. } = self
+  let { errexit, inherits_errexit, ksh_arrays, .. } = self
+  self.enter_ksh_arrays(node)
   for rule in rules {
     (rule.check)(self, node)
   }
@@ -186,6 +194,7 @@ fn Context::visit(
     self.errexit = errexit
     self.inherits_errexit = inherits_errexit
   }
+  self.leave_ksh_arrays(node, ksh_arrays, is_subshell)
 }
 
 ///|
@@ -233,9 +242,10 @@ fn Context::text(self : Context, node : @syntax.Node) -> StringView {
 }
 
 ///|
-fn Context::argument_texts(
-  self : Context,
-  command : @syntax.Node,
+/// 引用符とエスケープを除いた引数。
+fn argument_texts(
+  source : String,
+  command : @ast.SimpleCommand,
 ) -> Array[StringView] {
-  @ast.SimpleCommand(command).arguments().map(word => self.text(word))
+  command.arguments().map(word => @ast.Word(word).unquoted(source)[:])
 }
