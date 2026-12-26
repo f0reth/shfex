@@ -2,12 +2,13 @@
 /// SH005: 失敗時の処理がない `cd`。
 fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
   if context.ancestors.is_empty() {
+    // `--noprofile` のような長いオプションは、`set` の引数にはない。
+    let options = @dialect.shebang_options(context.source).filter(option => {
+      option == "--" || !option.has_prefix("--")
+    })
     context.errexit = Some(
       // Bats は、テストとその準備を errexit が有効な状態で実行する。
-      context.options.dialect is Bats ||
-      @dialect.shebang_options(context.source).any(option => {
-        is_errexit(option, '-')
-      }),
+      context.options.dialect is Bats || errexit_option(options) is Some(true),
     )
   }
   match context.command_name(node) {
@@ -15,10 +16,7 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
     Some("setopt" | "unsetopt" as name) if context.options.dialect is Zsh => {
       let has_errexit = @ast.SimpleCommand(node)
         .arguments()
-        .any(word => {
-          let option = context.text(word).to_owned().to_lower()
-          option.replace_all(old="_", new="") == "errexit"
-        })
+        .any(word => @semantic.is_option(context.text(word), "errexit"))
       if has_errexit {
         // 関数の中などで変更すると、以降の状態は判断できない。
         context.errexit = if name == "setopt" &&
@@ -31,14 +29,16 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
       }
     }
     // Bash は、これがなければコマンド置換の中で errexit を解除する。
-    Some("shopt") if context.ancestors.length() == 1 => {
-      let texts = @ast.SimpleCommand(node)
-        .arguments()
-        .map(word => context.text(word))
-      if texts is ["-s", ..] && texts.contains("inherit_errexit") {
-        context.inherits_errexit = true
+    Some("shopt") =>
+      match
+        @semantic.shopt_option(context.argument_texts(node), "inherit_errexit") {
+        Some(true) =>
+          if context.ancestors.length() == 1 {
+            context.inherits_errexit = true
+          }
+        Some(false) => context.inherits_errexit = false
+        None => ()
       }
-    }
     Some("cd") if !context.exits_on_failure(node) => {
       let arguments = @ast.SimpleCommand(node).arguments()
       // `cd /` は失敗しない。
@@ -74,12 +74,27 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
 }
 
 ///|
-/// `-e` のような 1 文字のオプションの並びが errexit を含む。`sign` は `-` か `+`。
-fn is_errexit(option : StringView, sign : UInt16) -> Bool {
-  option.length() > 1 &&
-  option[0] == sign &&
-  option[1] != sign &&
-  option.contains("e")
+/// `node` をサブシェルで実行する。内側での設定の変更は、外側に影響しない。
+fn Context::is_subshell(self : Context, node : @syntax.Node) -> Bool {
+  node.kind
+  is (Subshell
+  | CommandSubstitution
+  | BacktickSubstitution
+  | ProcessSubstitution
+  | Coproc) ||
+  (match self.ancestors.last() {
+    Some({ kind: List, .. } as list) => is_background(list, node)
+    // 最後のコマンドは、Zsh や `lastpipe` では現在のシェルで実行する。
+    Some({ kind: Pipeline, .. } as pipeline) =>
+      has_following_command(pipeline, node)
+    _ => false
+  })
+}
+
+///|
+/// `set` の引数が errexit を有効にするか無効にするか。変更しなければ None。
+fn errexit_option(arguments : Array[StringView]) -> Bool? {
+  @semantic.set_option(arguments, 'e', "errexit")
 }
 
 ///|
@@ -110,9 +125,8 @@ fn Context::exits_on_failure(self : Context, node : @syntax.Node) -> Bool {
       i > 0 &&
       self.ancestors[i - 1].kind
       is (CommandSubstitution | BacktickSubstitution | BraceCommandSubstitution) {
-      if self.sets_errexit_before(parent, child) {
-        substituted = Some(true)
-      } else if !self.inherits_errexit {
+      substituted = self.errexit_before(parent, child)
+      if substituted is None && !self.inherits_errexit {
         substituted = Some(false)
       }
     }
@@ -122,58 +136,38 @@ fn Context::exits_on_failure(self : Context, node : @syntax.Node) -> Bool {
 }
 
 ///|
-/// `list` の `node` より前で、`set -e` が無条件に実行される。
-fn Context::sets_errexit_before(
+/// `list` の `node` より前で、`set` が無条件に決める errexit の状態。
+fn Context::errexit_before(
   self : Context,
   list : @syntax.Node,
   node : @syntax.Node,
-) -> Bool {
+) -> Bool? {
+  let mut state = None
   for child in list.children {
     if child is Node(command) {
       if physical_equal(command, node) {
         break
       }
       if self.command_name(command) is Some("set") &&
-        self.changes_errexit(command, '-') {
-        return true
+        !is_background(list, command) &&
+        errexit_option(self.argument_texts(command)) is Some(is_enabled) {
+        state = Some(is_enabled)
       }
     }
   }
-  false
-}
-
-///|
-/// `set` の引数が errexit を変更する。`sign` は、有効化なら `-`、無効化なら `+`。
-fn Context::changes_errexit(
-  self : Context,
-  node : @syntax.Node,
-  sign : UInt16,
-) -> Bool {
-  let texts = @ast.SimpleCommand(node).arguments().map(word => self.text(word))
-  for i, text in texts {
-    if text == "--" {
-      break
-    }
-    let is_named = text == "errexit" &&
-      i > 0 &&
-      texts[i - 1].has_suffix("o") &&
-      texts[i - 1][0] == sign
-    if is_errexit(text, sign) || is_named {
-      return true
-    }
-  }
-  false
+  state
 }
 
 ///|
 /// `set` による errexit の変更を記録する。一度でも無効化されたら、以降は判断できないとみなす。
 fn Context::track_errexit(self : Context, node : @syntax.Node) -> Unit {
-  if self.changes_errexit(node, '+') {
-    self.errexit = None
-  } else if self.errexit is Some(false) &&
-    self.ancestors.length() == 1 &&
-    self.changes_errexit(node, '-') {
-    self.errexit = Some(true)
+  match errexit_option(self.argument_texts(node)) {
+    Some(false) => self.errexit = None
+    Some(true) =>
+      if self.errexit is Some(false) && self.ancestors.length() == 1 {
+        self.errexit = Some(true)
+      }
+    None => ()
   }
 }
 

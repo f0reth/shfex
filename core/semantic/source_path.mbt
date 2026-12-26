@@ -117,7 +117,7 @@ fn directory_of(path : String) -> String {
 ///|
 /// `directory` を基準に `path` を解決し、`.` と `..` を取り除く。`directory` は相対パスでもよい。
 ///
-/// Windows のネットワーク共有を表す、先頭の `//` は保持する。
+/// Windows のネットワーク共有を表す先頭の `//` と、`C:` のようなドライブは保持する。
 fn join(directory : String, path : String) -> String {
   let root = if directory.has_prefix("//") {
     "//"
@@ -135,6 +135,9 @@ fn join(directory : String, path : String) -> String {
           match segments.last() {
             None => if root == "" { segments.push(segment) }
             Some("..") => segments.push(segment)
+            Some(drive) if root == "" &&
+              segments.length() == 1 &&
+              is_drive(drive) => ()
             Some(_) => ignore(segments.pop())
           }
         _ => segments.push(segment)
@@ -142,4 +145,11 @@ fn join(directory : String, path : String) -> String {
     }
   }
   "\{root}\{segments.join("/")}"
+}
+
+///|
+fn is_drive(segment : StringView) -> Bool {
+  segment.length() == 2 &&
+  segment[0] is ('a'..<='z' | 'A'..<='Z') &&
+  segment[1] == ':'
 }

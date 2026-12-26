@@ -138,6 +138,8 @@ shfex uses the nearest `shfex.json` or `shfex.jsonc` in the directory of each fi
 
 `lint.select` limits the enabled rules. Settings not found there come from `indent_style`, `indent_size`, `tab_width` and `end_of_line = lf` in `.editorconfig`. The default indentation is a tab.
 
+Formatting can move commands to other lines, so scripts that depend on line numbers, such as `$LINENO`, can print different values afterwards.
+
 ## JavaScript API
 
 ```js

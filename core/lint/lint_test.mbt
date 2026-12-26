@@ -210,6 +210,33 @@ test "SH005 unchecked-cd" {
     "cd a\nset -e": ["cd a ?> cd a || exit\nset -e"],
     "set -e\nset +e\ncd a\nb": ["cd a ?> set -e\nset +e\ncd a || exit\nb"],
     "set -- -e\ncd a\nb": ["cd a ?> set -- -e\ncd a || exit\nb"],
+    "set x -e\ncd a\nb": ["cd a ?> set x -e\ncd a || exit\nb"],
+    "set -e +e\ncd a\nb": ["cd a ?> set -e +e\ncd a || exit\nb"],
+    // 長いオプションは、文字ごとのオプションではない。
+    "#!/bin/bash --noprofile\ncd a\nb": [
+      "cd a ?> #!/bin/bash --noprofile\ncd a || exit\nb",
+    ],
+    // サブシェルの内側では、無効にした状態に従う。
+    "set -e\n(set +e; cd a; b)": ["cd a ?> set -e\n(set +e; cd a || exit; b)"],
+    "set -e\nshopt -s inherit_errexit\n(shopt -u inherit_errexit; x=$(cd a; b))": [
+      "cd a ?> set -e\nshopt -s inherit_errexit\n(shopt -u inherit_errexit; x=$(cd a || exit; b))",
+    ],
+    // パイプラインの最後のコマンドは、現在のシェルで実行することがある。
+    "set -e\na | set +e\ncd b\nc": [
+      "cd b ?> set -e\na | set +e\ncd b || exit\nc",
+    ],
+    // バックグラウンドでの変更は、サブシェルだけに影響する。
+    "set -e &\ncd a\nb": ["cd a ?> set -e &\ncd a || exit\nb"],
+    "x=$(set -e & cd a; b)": ["cd a ?> x=$(set -e & cd a || exit; b)"],
+    "set -e\nshopt -s inherit_errexit &\nx=$(cd a; b)": [
+      "cd a ?> set -e\nshopt -s inherit_errexit &\nx=$(cd a || exit; b)",
+    ],
+    "set -e\nshopt -s inherit_errexit\nshopt -u inherit_errexit\nx=$(cd a; b)": [
+      "cd a ?> set -e\nshopt -s inherit_errexit\nshopt -u inherit_errexit\nx=$(cd a || exit; b)",
+    ],
+    "x=$(set -e; set +e; cd a; b)": [
+      "cd a ?> x=$(set -e; set +e; cd a || exit; b)",
+    ],
     // Bash のコマンド置換は errexit を引き継がない。
     "set -e\nx=$(cd a; b)": ["cd a ?> set -e\nx=$(cd a || exit; b)"],
     "set -e\nx=\"`cd a; b`\"": ["cd a ?> set -e\nx=\"`cd a || exit; b`\""],
@@ -234,6 +261,10 @@ test "SH005 unchecked-cd" {
     "set -o errexit\ncd a\nb", "#!/bin/sh -e\ncd a\nb", "#!/usr/bin/env -S bash -eu\ncd a\nb",
     "echo cd a\nb", "set -e\n(cd a; b)\nc", "set -e\na && { cd b; c; }", "set -e\nif a; then cd b; c; fi",
     "set -e\nwhile a; do cd b; c; done", "x=$(set -e; cd a; b)", "set -e\nshopt -s inherit_errexit\nx=$(cd a; b)",
+    "set -o pipefail -e\ncd a\nb", "set +e -e\ncd a\nb", "set -o -e\ncd a\nb", "set -e\nset +e &\ncd a\nb",
+    "#!/usr/bin/env -S bash --noprofile -e\ncd a\nb", "set -e\n(set +e)\ncd a\nb",
+    "set -e\nx=$(set +e; a)\ncd b\nc", "set -e\nset +e | a\ncd b\nc", "set -e\n{ set +e; a; } &\ncd b\nc",
+    "set -e\nshopt -s inherit_errexit\n(shopt -u inherit_errexit)\nx=$(cd a; b)",
   ])
   assert_eq(check("SH005", "set -e\nx=$(cd a; b)", dialect=Posix), [])
 }
@@ -357,11 +388,18 @@ test "SH013 dangerous-rm" {
     // 空の値が設定されていれば、代替値は使われない。
     "rm -r ${a-b}/": ["${a-b}/"],
     "rm -r ${a?}/": ["${a?}/"],
+    // 変数が空なら、代替値があっても空になる。
+    "rm -r \"${a:+/b}/\"*": ["\"${a:+/b}/\"*"],
+    "rm -r ${a+b}/": ["${a+b}/"],
+    // コマンドは、何も出力しないことがある。
+    "rm -r \"${a:-$(b)}/\"*": ["\"${a:-$(b)}/\"*"],
+    "rm -r ${a:-`b`}/": ["${a:-`b`}/"],
   })
   check_none("SH013", [
     "rm \"$a/\"*", "rm -r \"$a\"", "rm -r \"$a/b\"", "rm -r \"${a:?}/\"*", "rm -r \"${a:-b}/\"*",
     "rm -r ${a:-b$c}/", "rm -r ${a:=\"b\"}/", "rm -r ${a:-$HOME}/", "rm -r x$a/*",
-    "rm -r \"$HOME/\"*", "rm -r \"$a/*\"", "rm -- -r $a/", "echo rm -r $a/",
+    "rm -r ${a:-$(pwd)}/", "rm -r ${a:-b$(c)}/", "rm -r ${a:+$a/}*", "rm -r \"$HOME/\"*",
+    "rm -r \"$a/*\"", "rm -- -r $a/", "echo rm -r $a/",
   ])
 }
 
@@ -677,6 +715,20 @@ test "SH018 lost-assignment" {
       "run | a=1 & echo $a": ["a"],
       "shopt -s lastpipe & run | read -r a; echo $a": ["a"],
       "(run | a=1; (a=2); echo $a)": ["a"],
+      // ジョブ制御が有効なら、`lastpipe` は効果がない。
+      "set -m; shopt -s lastpipe; run | read -r a; echo $a": ["a"],
+      "shopt -s lastpipe; set -o monitor; run | read -r a; echo $a": ["a"],
+      "shopt -s lastpipe; set -m; (set +m); run | read -r a; echo $a": ["a"],
+      "shopt -s lastpipe; set -m; f() { set +m; }; run | read -r a; echo $a": [
+        "a",
+      ],
+      // `lastpipe` が有効なら、最後のコマンドでの変更は以降にも影響する。
+      "shopt -s lastpipe; b | set -m; run | read -r a; echo $a": ["a"],
+      "shopt -s lastpipe; b | shopt -u lastpipe; run | read -r a; echo $a": [
+        "a",
+      ],
+      // コマンド置換は、ジョブ制御を引き継ぐ。
+      "shopt -s lastpipe; set -m; b=$(run | read -r a; echo $a)": ["a"],
     } {
     assert_eq(variables("SH018", source), expected, msg=source)
   }
@@ -695,6 +747,13 @@ test "SH018 lost-assignment" {
       "f() { g; }; g() { shopt -s lastpipe; }; f; run | read -r a; echo $a", "shopt -s lastpipe; a=1 | read -r a; echo $a",
       "run | read -r a; for a in 1; do echo $a; done", "run | f; f() { a=1; }; echo $a",
       "! a=1; echo $a", "a=1; run | while read -r a; do :; done; echo $a", "a=1 run | b; echo $a",
+      "shopt -s lastpipe; set -m; set +m; run | read -r a; echo $a", "shopt -s lastpipe; set x -m; run | read -r a; echo $a",
+      "shopt -s lastpipe; f() { set +m; }; set -m; f; run | read -r a; echo $a",
+      "set -m; f() { set +m; }; f; shopt -s lastpipe; run | read -r a; echo $a",
+      "shopt -s lastpipe; set -m | b; run | read -r a; echo $a", "shopt -s lastpipe; b | (set -m); run | read -r a; echo $a",
+      // サブシェルでは、ジョブ制御が無効になる。
+       "shopt -s lastpipe; set -m; (run | read -r a; echo $a)", "shopt -s lastpipe; set -m; run | { b | read -r a; echo $a; }",
+      "shopt -s lastpipe; set -m; { run | read -r a; echo $a; } &",
     ] {
     assert_eq(variables("SH018", source), [], msg=source)
   }
@@ -728,8 +787,21 @@ test "variables in sourced files" {
     filename, expected in {
       "//server/share/main.sh": ["//server/share/lib.sh"],
       "/share/main.sh": ["/share/lib.sh"],
+      "C:/share/main.sh": ["C:/share/lib.sh"],
+      "C:/main.sh": ["C:/lib.sh"],
     } {
     let source = ". ./lib.sh; . ./main.sh; echo $a"
+    let missing = run(source, _ => true, filename~).missing_sources
+    assert_eq(missing, expected, msg=filename)
+  }
+  // ルートの親は、それ自身とする。
+  for
+    filename, expected in {
+      "/share/main.sh": ["/lib.sh"],
+      "C:/share/main.sh": ["C:/lib.sh"],
+      "share/main.sh": ["../lib.sh"],
+    } {
+    let source = ". ../../lib.sh; echo $a"
     let missing = run(source, _ => true, filename~).missing_sources
     assert_eq(missing, expected, msg=filename)
   }
@@ -805,6 +877,26 @@ test "variables in sourced files" {
       assert_eq(variables("SH018", source, sources~), expected, msg=message)
     }
   }
+  // 同じファイルの 2 回目からの読み込みも、その位置での状態に従う。
+  for
+    content, cases in {
+      "shopt -u lastpipe": {
+        ". ./x.sh; shopt -s lastpipe; . ./x.sh; run | read -r a; echo $a": ["a"],
+      },
+      "f": {
+        ". ./x.sh; f() { shopt -s lastpipe; }; . ./x.sh; run | read -r a; echo $a": [],
+      },
+      "b | read -r a": {
+        ". ./x.sh; shopt -s lastpipe; c | a=1 | d; . ./x.sh; echo $a": [],
+        ". ./x.sh; c | a=1; . ./x.sh; echo $a": ["a"],
+      },
+    } {
+    let sources : Map[String, String?] = { "bin/x.sh": Some(content) }
+    for source, expected in cases {
+      let message = "\{content} / \{source}"
+      assert_eq(variables("SH018", source, sources~), expected, msg=message)
+    }
+  }
   // 読み込む関数ごとに、ローカル変数が作られる。
   let sources : Map[String, String?] = {
     "bin/x.sh": Some("local a=1; . ./y.sh; h() { . ./x.sh; }"),
@@ -849,7 +941,7 @@ test "SH020 unreachable-command" {
     source in [
       "a || exit 1; b", "if a; then exit; fi; b", "return; a", "(exit 1); a", "exit & a",
       "case a in b) exit ;; c) d ;; esac", "a; exit", "exit 1 2\na", "exit -- 1 2\na",
-      "f() { return 1 2; a; }",
+      "f() { return 1 2; a; }", "exit 0 < b\na", "f() { return > b; a; }",
     ] {
     assert_eq(check("SH020", source), [], msg=source)
   }

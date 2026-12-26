@@ -182,7 +182,7 @@ fn Collector::zsh_command(
     // 引数の内容に応じて、複数の変数を設定する。
     "zparseopts" => self.program.is_opaque = true
     "setopt" =>
-      if arguments.any(argument => is_allexport(text(argument))) {
+      if arguments.any(argument => is_option(text(argument), "allexport")) {
         self.program.exports_all = true
       }
     _ => return false

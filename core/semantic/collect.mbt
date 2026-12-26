@@ -15,6 +15,8 @@ priv struct Collector {
   main : String?
   /// 読み込んだ位置、対象のファイルで読み込むコマンドの開始位置、ファイル。
   loaded : Set[(Scope, Int32, String)]
+  /// 対象のファイルから読み込んだ結果。
+  loads : Map[LoadKey, Load]
   /// 読み込んだファイルの構文木。
   parsed : Map[String, @parser.Parsed]
   /// `declare -i` などで整数とした変数。スコープは区別しない。
@@ -38,6 +40,40 @@ priv struct Scope {
 }
 
 ///|
+/// 読み込むファイルの走査の結果を左右する状態。
+#derive(Eq, Hash)
+priv struct LoadKey {
+  path : String
+  routine : Int32
+  declared : Array[String]
+  options : ShellOptions
+  /// 関数の呼び出しで `options` が変わりうるため、`Program::definitions` も区別する。
+  definitions : Int32
+  /// 読み込むコマンドと範囲が一致する、外側のパイプラインとサブシェルがある。
+  is_pipeline_end : Bool
+  is_subshell : Bool
+}
+
+///|
+/// ファイルを読み込んだ結果のうち、読み込む位置ごとに反映するもの。
+priv struct Load {
+  assignments : Set[LoadedAssignment]
+  /// 読み込んだ後の状態。
+  options : ShellOptions
+}
+
+///|
+/// 読み込むファイルの中の代入。位置はすべて読み込むコマンドになるため、重複を除ける。
+#derive(Eq, Hash)
+priv struct LoadedAssignment {
+  name : String
+  access : Access
+  /// 読み込むファイルの中のパイプラインとサブシェルに含まれる。
+  is_in_pipeline : Bool
+  is_in_subshell : Bool
+}
+
+///|
 /// `parsed` に構文エラーがないものとする。
 ///
 /// `filename` は `source` のパスの解決に使う。`sources` のキーは解決したパスで、なければ
@@ -53,10 +89,11 @@ pub fn analyze(
     dialect,
     routines: [Routine::new()],
     functions: Map([]),
+    definitions: 0,
     references: [],
     exported: Set([]),
     exports_all: false,
-    is_lastpipe: false,
+    options: { is_lastpipe: false, is_monitor: false, },
     has_lastpipe: false,
     is_opaque: false,
     missing: [],
@@ -70,6 +107,7 @@ pub fn analyze(
     sources,
     main: filename.map(filename => join(filename, "")),
     loaded: Set([]),
+    loads: Map([]),
     parsed: Map([]),
     integers: Set([]),
     values: [],
@@ -98,6 +136,7 @@ fn Routine::new() -> Routine {
     calls: Set([]),
     calls_anything: false,
     enables_lastpipe: false,
+    disables_monitor: false,
   }
 }
 
@@ -241,8 +280,8 @@ fn Collector::visit(
 }
 
 ///|
-/// 2 つ以上のコマンドのパイプライン。`lastpipe` が有効なら、最後のコマンドだけは現在のシェルで
-/// 実行する。
+/// 2 つ以上のコマンドのパイプライン。`lastpipe` が有効でジョブ制御が無効なら、最後のコマンドだけは
+/// 現在のシェルで実行する。
 fn Collector::pipeline(
   self : Collector,
   node : @syntax.Node,
@@ -251,7 +290,8 @@ fn Collector::pipeline(
   let { program, .. } = self
   let { declared, .. } = program.routines[scope.routine]
   let outer = declared.length()
-  let is_lastpipe = program.is_lastpipe
+  let options = program.options
+  let is_last_current = options.is_lastpipe && !options.is_monitor
   let commands = node.children.filter_map(child => {
     if child is Node(command) {
       Some(command)
@@ -261,16 +301,20 @@ fn Collector::pipeline(
   })
   let inner = { ..scope, pipeline_end: self.range(node).1, }
   for i, command in commands {
-    let is_current = is_lastpipe && i == commands.length() - 1
+    let is_current = is_last_current && i == commands.length() - 1
+    // サブシェルでは、ジョブ制御が無効になる。
+    program.options = { ..options, is_monitor: false, }
     self.visit(command, if is_current { scope } else { inner })
-    // 他のコマンドには影響しない。
-    program.is_lastpipe = is_lastpipe
     declared.truncate(outer)
+  }
+  // 現在のシェルで実行する最後のコマンドを除き、変更は外側に影響しない。
+  if !is_last_current {
+    program.options = options
   }
 }
 
 ///|
-/// `node` をサブシェルとして走査する。内側での宣言、代入、`lastpipe` の変更は、外側に影響しない。
+/// `node` をサブシェルとして走査する。内側での宣言、代入、オプションの変更は、外側に影響しない。
 fn Collector::subshell(
   self : Collector,
   node : @syntax.Node,
@@ -280,9 +324,13 @@ fn Collector::subshell(
   let { program, .. } = self
   let { declared, .. } = program.routines[scope.routine]
   let outer = declared.length()
-  let is_lastpipe = program.is_lastpipe
+  let options = program.options
+  // コマンド置換だけは、ジョブ制御を引き継ぐ。
+  if !(node.kind is (CommandSubstitution | BacktickSubstitution)) {
+    program.options = { ..options, is_monitor: false, }
+  }
   visit({ ..scope, subshell: Some(self.range(node)), })
-  program.is_lastpipe = is_lastpipe
+  program.options = options
   declared.truncate(outer)
 }
 
@@ -376,12 +424,14 @@ fn Collector::routine(
   for name in names {
     functions.get_or_init(name, () => []).push(routine)
   }
-  // 定義するだけでは、`lastpipe` は変わらない。
-  let is_lastpipe = program.is_lastpipe
-  program.is_lastpipe = false
+  program.definitions += 1
+  // 定義するだけでは、オプションは変わらない。本体で変わるかを調べる。
+  let options = program.options
+  program.options = { is_lastpipe: false, is_monitor: true, }
   self.children(node, { routine, pipeline_end: -1, subshell: None, })
-  routines[routine].enables_lastpipe = program.is_lastpipe
-  program.is_lastpipe = is_lastpipe
+  routines[routine].enables_lastpipe = program.options.is_lastpipe
+  routines[routine].disables_monitor = !program.options.is_monitor
+  program.options = options
 }
 
 ///|
@@ -783,8 +833,8 @@ fn Collector::command(
     }
   }
   let text = (word : @syntax.Node) => source[word.start:word.end]
-  if scope.routine == GLOBAL && program.has_lastpipe && !program.is_lastpipe {
-    program.is_lastpipe = self.may_enable_lastpipe(words)
+  if scope.routine == GLOBAL && program.calls_may_change_options() {
+    self.apply_called_options(words)
   }
   match self.command_name(name) {
     // `"$dir/tool"` は関数ではない。
@@ -810,24 +860,19 @@ fn Collector::command(
         }
         self.load(node, target, scope)
       }
-    Some("set") =>
-      if enables_allexport(arguments.map(text)) {
+    Some("set") => {
+      let arguments = arguments.map(text)
+      if set_option(arguments, 'a', "allexport") is Some(true) {
         program.exports_all = true
       }
+      if set_option(arguments, 'm', "monitor") is Some(is_monitor) {
+        program.options = { ..program.options, is_monitor, }
+      }
+    }
     Some("shopt") =>
-      if arguments.any(argument => text(argument) == "lastpipe") {
-        let has_flag = flag => {
-          arguments.any(argument => {
-            text(argument).has_prefix("-") && text(argument).contains(flag)
-          })
-        }
-        // どちらもなければ、状態を表示するだけ。
-        if has_flag("s") {
-          program.is_lastpipe = true
-          program.has_lastpipe = true
-        } else if has_flag("u") {
-          program.is_lastpipe = false
-        }
+      if shopt_option(arguments.map(text), "lastpipe") is Some(is_lastpipe) {
+        program.options = { ..program.options, is_lastpipe, }
+        program.has_lastpipe = program.has_lastpipe || is_lastpipe
       }
     Some("unset") =>
       for argument in arguments {
@@ -888,34 +933,9 @@ fn Collector::command(
 }
 
 ///|
-/// `set` の引数が allexport を有効にする。オプションでない引数からは、位置パラメータになる。
-fn enables_allexport(arguments : Array[StringView]) -> Bool {
-  let mut i = 0
-  while i < arguments.length() {
-    let option = arguments[i]
-    guard option.length() > 1 && option[0] is ('-' | '+') && option != "--" else {
-      break
-    }
-    let is_enabled = option[0] == '-'
-    if is_enabled && option.contains("a") {
-      return true
-    }
-    i += 1
-    // `-o` と `+o` は、次の引数の名前を使う。
-    if option.contains("o") && i < arguments.length() {
-      if is_enabled && is_allexport(arguments[i]) {
-        return true
-      }
-      i += 1
-    }
-  }
-  false
-}
-
-///|
-/// Zsh のオプションの名前は、大文字と小文字、`_` の有無を区別しない。
-fn is_allexport(option : StringView) -> Bool {
-  option.to_owned().to_lower().replace_all(old="_", new="") == "allexport"
+/// 関数の呼び出しで、`options` が変わりうる。
+fn Program::calls_may_change_options(self : Program) -> Bool {
+  self.options.is_monitor || (self.has_lastpipe && !self.options.is_lastpipe)
 }
 
 ///|
@@ -948,12 +968,14 @@ fn Collector::calls(
 }
 
 ///|
-/// コマンドが呼び出す可能性がある関数に、`lastpipe` を有効にするものがある。
-fn Collector::may_enable_lastpipe(
+/// コマンドが呼び出す可能性がある関数による、オプションの変更を反映する。
+///
+/// 誤って報告しないよう、パイプラインの最後のコマンドを現在のシェルで実行する方向の変更だけを扱う。
+fn Collector::apply_called_options(
   self : Collector,
   words : ArrayView[@syntax.Node],
-) -> Bool {
-  let { routines, .. } = self.program
+) -> Unit {
+  let { program, .. } = self
   let name = words[0]
   let caller = {
     ..Routine::new(),
@@ -963,13 +985,16 @@ fn Collector::may_enable_lastpipe(
   for word in words {
     self.calls(word, caller)
   }
-  let reached = self.program.reachable(caller)
-  for i, routine in routines {
-    if reached[i] && routine.enables_lastpipe {
-      return true
+  let mut is_lastpipe = program.options.is_lastpipe
+  let mut is_monitor = program.options.is_monitor
+  for i, is_reached in program.reachable(caller) {
+    if is_reached {
+      let { enables_lastpipe, disables_monitor, .. } = program.routines[i]
+      is_lastpipe = is_lastpipe || enables_lastpipe
+      is_monitor = is_monitor && !disables_monitor
     }
   }
-  false
+  program.options = { is_lastpipe, is_monitor, }
 }
 
 ///|
@@ -1082,7 +1107,6 @@ fn Collector::read(
 ///|
 /// `source` で読み込むファイルを、その場所に書かれているものとして走査する。
 ///
-/// 代入の効果は読み込む位置によって異なるため、同じファイルでも読み込むたびに走査する。ただし、
 /// 循環を防ぐため、対象のファイルの 1 つのコマンドからは、同じスコープで 1 回だけにする。
 fn Collector::load(
   self : Collector,
@@ -1117,7 +1141,11 @@ fn Collector::load(
           is_reloaded,
           site: Some(self.site.unwrap_or(command)),
         }
-        collector.visit(parsed.root, scope)
+        if self.site is None {
+          collector.visit_once(parsed.root, path, scope)
+        } else {
+          collector.visit(parsed.root, scope)
+        }
       } else {
         program.is_opaque = true
       }
@@ -1125,10 +1153,72 @@ fn Collector::load(
     Some(None) => program.is_opaque = true
     None => {
       // 無効にするかもしれないため、SH018 の候補を残す。
-      program.is_lastpipe = false
+      program.options = { ..program.options, is_lastpipe: false, }
       if !program.missing.contains(path) {
         program.missing.push(path)
       }
     }
   }
+}
+
+///|
+/// 対象のファイルから直接読み込むファイルを走査する。
+///
+/// 同じ状態で 2 回目からは走査せず、代入とオプションの変更だけを反映する。他の結果は、最初の走査で
+/// 集めたものと重複する。
+fn Collector::visit_once(
+  self : Collector,
+  root : @syntax.Node,
+  path : String,
+  scope : Scope,
+) -> Unit {
+  let { program, .. } = self
+  let { references, .. } = program
+  let { routine, pipeline_end, subshell, } = scope
+  let (start, end) = self.range(root)
+  let key = {
+    path,
+    routine,
+    declared: program.routines[routine].declared.copy(),
+    options: program.options,
+    definitions: program.definitions,
+    is_pipeline_end: pipeline_end == end,
+    is_subshell: subshell == Some((start, end)),
+  }
+  if self.loads.get(key) is Some({ assignments, options, }) {
+    for assignment in assignments {
+      let { name, access, is_in_pipeline, is_in_subshell, } = assignment
+      let scope = {
+        routine,
+        pipeline_end: if is_in_pipeline {
+          end
+        } else {
+          pipeline_end
+        },
+        subshell: if is_in_subshell {
+          Some((start, end))
+        } else {
+          subshell
+        },
+      }
+      self.add(scope, access, name, start, end)
+    }
+    program.options = options
+    return
+  }
+  let first = references.length()
+  self.visit(root, scope)
+  let assignments = Set([])
+  for reference in references[first:] {
+    if reference.routine == routine &&
+      reference.access is (Write | Placeholder | Declare) {
+      assignments.insert({
+        name: reference.name,
+        access: reference.access,
+        is_in_pipeline: reference.pipeline_end != pipeline_end,
+        is_in_subshell: reference.subshell != subshell,
+      })
+    }
+  }
+  self.loads.set(key, { assignments, options: program.options, })
 }

@@ -170,6 +170,8 @@ fn Context::visit(
     @ast.Redirect(node).operator() is Some({ kind: DLess | DLessDash, .. }) {
     return
   }
+  let is_subshell = self.is_subshell(node)
+  let { errexit, inherits_errexit, .. } = self
   for rule in rules {
     (rule.check)(self, node)
   }
@@ -180,6 +182,10 @@ fn Context::visit(
     }
   }
   ignore(self.ancestors.pop())
+  if is_subshell {
+    self.errexit = errexit
+    self.inherits_errexit = inherits_errexit
+  }
 }
 
 ///|
@@ -224,4 +230,12 @@ fn Context::command_name(self : Context, node : @syntax.Node) -> StringView? {
 ///|
 fn Context::text(self : Context, node : @syntax.Node) -> StringView {
   self.source[node.start:node.end]
+}
+
+///|
+fn Context::argument_texts(
+  self : Context,
+  command : @syntax.Node,
+) -> Array[StringView] {
+  @ast.SimpleCommand(command).arguments().map(word => self.text(word))
 }

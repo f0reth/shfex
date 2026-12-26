@@ -9,9 +9,16 @@ import {
 // Values
 pub fn analyze(String, @parser.Parsed, @syntax.Dialect, String?, Map[String, String?]) -> Program
 
+pub fn is_option(StringView, String) -> Bool
+
+pub fn set_option(ArrayView[StringView], UInt16, String) -> Bool?
+
+pub fn shopt_option(ArrayView[StringView], String) -> Bool?
+
 // Errors
 
 // Types and methods
+#derive(Eq, Hash)
 type Access
 
 pub struct Program {

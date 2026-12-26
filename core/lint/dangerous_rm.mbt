@@ -112,6 +112,8 @@ fn Context::can_be_empty(self : Context, part : @ast.WordPart) -> Bool {
             if expansion.word() is Some(word) && !self.can_word_be_empty(word) {
               return false
             }
+          // 変数が空なら、代替値にかかわらず空になる。
+          ":+" | "+" => ()
           // `:?` などは、空の値を置き換えるか失敗する。
           _ => return false
         }
@@ -131,6 +133,11 @@ fn Context::can_word_be_empty(self : Context, word : @ast.Word) -> Bool {
     match part {
       SingleQuoted(token) => token.text(self.source) == "''"
       DoubleQuoted(word) => self.can_word_be_empty(word)
+      // `pwd` を除き、コマンドは失敗すると何も出力しないことがある。
+      Command(substitution)
+      | Backtick(substitution)
+      | BraceCommand(substitution) =>
+        !(self.text(substitution.0) is ("$(pwd)" | "`pwd`"))
       part => self.can_be_empty(part)
     }
   })

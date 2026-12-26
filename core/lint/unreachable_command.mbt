@@ -22,8 +22,9 @@ fn unreachable_command(context : Context, node : @syntax.Node) -> Unit {
       Some("return") => context.is_in_function()
       _ => false
     }
-    // `exit &` は、サブシェルだけを終了する。
+    // `exit &` は、サブシェルだけを終了する。リダイレクトに失敗すると、終了しない。
     exits = is_exit &&
+      @ast.SimpleCommand(command).redirects().is_empty() &&
       !context.has_extra_arguments(command) &&
       !is_background(node, command)
   }

@@ -5,6 +5,7 @@
 /// 静的に決まらない書き方があれば `is_opaque` とし、変数の有無を断定しない。
 
 ///|
+#derive(Eq, Hash)
 enum Access {
   Read
   /// 未設定でもよい参照（`${x:-}` など）。
@@ -53,6 +54,17 @@ priv struct Routine {
   mut calls_anything : Bool
   /// 本体を実行すると、`lastpipe` が有効になる。呼び出す関数の効果は含まない。
   mut enables_lastpipe : Bool
+  /// 本体を実行すると、ジョブ制御が無効になる。呼び出す関数の効果は含まない。
+  mut disables_monitor : Bool
+}
+
+///|
+/// パイプラインの最後のコマンドを、現在のシェルで実行するかを決めるオプション。
+#derive(Eq, Hash)
+priv struct ShellOptions {
+  is_lastpipe : Bool
+  /// ジョブ制御。有効なら、`lastpipe` は効果がない。
+  is_monitor : Bool
 }
 
 ///|
@@ -61,12 +73,14 @@ pub struct Program {
   /// 先頭は最上位。
   priv routines : Array[Routine]
   priv functions : Map[String, Array[Int32]]
+  /// これまでに走査した関数の定義の数。
+  priv mut definitions : Int32
   /// 読み込むファイルも含む参照。ほぼ実行順で、代入は値の中の参照より後に置く。
   priv references : Array[Reference]
   priv exported : Set[String]
   priv mut exports_all : Bool
-  /// 走査中の位置で、`lastpipe` が有効になっている。
-  priv mut is_lastpipe : Bool
+  /// 走査中の位置での状態。
+  priv mut options : ShellOptions
   /// どこかで `lastpipe` を有効にしている。
   priv mut has_lastpipe : Bool
   priv mut is_opaque : Bool
