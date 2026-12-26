@@ -1,65 +1,82 @@
-import Shfex.Suppression
+import Shfex.Fix
 
 /-!
-CRLF を LF にする処理のモデルと証明。`core/format/format.mbt` の `convert_to_lf` と、
+改行コードを LF にする処理のモデルと証明。`core/format/format.mbt` の `convert_to_lf` と、
 `core/lint/crlf_line_ending.mbt` の修正（SH014）を対象とする。
 
-- `convert_output`: 取り除くのは、整形の抑制範囲の外にある CRLF の CR だけ。
-- `no_new_crlf`: CR を取り除いても、離れていた CR と LF が新しい CRLF になることはない。
+- `convert_output`: 取り除くのは LF の直前に連続する CR だけで、ほかの CR は LF になり、残りの文字は
+  変わらない。
+- `convert_no_cr`、`convert_idempotent`: 変換後に CR は残らず、もう一度変換しても変わらない。
 - `original_spec`: 変換後の位置は、元の位置に正しく戻る。
 - `edits_ordered`: SH014 の編集は互いに競合しない。
 -/
 
 namespace Shfex.Crlf
-open Suppression (Region regionAt Separated)
 
 def char (text : Array Nat) (i : Nat) : Nat := text.getD i 0
 
-/-- `j` から始まる CRLF があり、その直前は CR ではない。 -/
-def isCrlf (text : Array Nat) (j : Nat) : Bool :=
-  j + 1 < text.size && char text (j + 1) == 10 && char text j == 13 &&
-    (j == 0 || char text (j - 1) != 13)
+/-- `i` から連続する CR の終わり。内側の `while`。 -/
+def runEnd (text : Array Nat) (i : Nat) : Nat :=
+  if i < text.size ∧ char text i = 13 then runEnd text (i + 1) else i
+termination_by text.size - i
 
-/-- 範囲の番号を進める `while`。 -/
-def advance (regions : List Region) (j region : Nat) : Nat :=
-  if region < regions.length ∧ (regionAt regions region).2 < j then advance regions j (region + 1)
-  else region
-termination_by regions.length - region
+theorem le_runEnd (text : Array Nat) (i : Nat) : i ≤ runEnd text i := by
+  fun_induction runEnd text i <;> omega
 
-/-- 元のコードの `i` は、この `j` より 1 つ大きい。 -/
-def loop (text : Array Nat) (regions : List Region) (j region copied : Nat)
-    (output removed : List Nat) : List Nat × List Nat :=
-  if j + 1 < text.size then
-    if isCrlf text j then
-      let region := advance regions j region
-      if region < regions.length ∧ (regionAt regions region).1 ≤ j then
-        loop text regions (j + 1) region copied output removed
-      else loop text regions (j + 1) region (j + 1) (output ++ slice text copied j)
-        (removed ++ [j - removed.length])
-    else loop text regions (j + 1) region copied output removed
+theorem lt_runEnd {text : Array Nat} {i : Nat} (h : i < text.size) (hc : char text i = 13) :
+    i < runEnd text i := by
+  rw [runEnd, ite_eq_left ⟨h, hc⟩]
+  exact le_runEnd text (i + 1)
+
+theorem runEnd_le {text : Array Nat} {i : Nat} (h : i ≤ text.size) : runEnd text i ≤ text.size := by
+  fun_induction runEnd text i with
+  | case1 i hc ih => exact ih hc.1
+  | case2 i hc => exact h
+
+/-- `i` から `n` 個の、取り除く CR の位置を加える。 -/
+def push (removed : List Nat) (i : Nat) : Nat → List Nat
+  | 0 => removed
+  | n + 1 => push (removed ++ [i - removed.length]) (i + 1) n
+
+def loop (text : Array Nat) (i copied : Nat) (output removed : List Nat) : List Nat × List Nat :=
+  if h : i < text.size then
+    if hc : char text i = 13 then
+      if runEnd text i < text.size ∧ char text (runEnd text i) = 10 then
+        loop text (runEnd text i) (runEnd text i) (output ++ slice text copied i)
+          (push removed i (runEnd text i - i))
+      else
+        loop text (runEnd text i) (runEnd text i)
+          (output ++ slice text copied i ++ List.replicate (runEnd text i - i) 10) removed
+    else loop text (i + 1) copied output removed
   else (output ++ slice text copied text.size, removed)
-termination_by text.size - j
+termination_by text.size - i
+decreasing_by
+  · have := lt_runEnd h hc; omega
+  · have := lt_runEnd h hc; omega
+  · omega
 
-/-- 変換後の文字列と、除いた CR の変換後の位置。 -/
-def convert (text : Array Nat) (regions : List Region) : List Nat × List Nat :=
-  loop text regions 0 0 0 [] []
+/-- 変換後の文字列と、除いた CR の変換後の位置。CR がなければ省略する分岐は、
+`loop_clean` のとおり結果を変えない。 -/
+def convert (text : Array Nat) : List Nat × List Nat := loop text 0 0 [] []
 
 /-- `original` -/
 def original (removed : List Nat) (offset : Nat) : Nat := offset + removed.countP (· < offset)
 
 /-! ### 仕様 -/
 
-/-- 取り除く CR。範囲の最後の行の改行も残すため、範囲の終わりの位置も含めて比べる。 -/
-def isRemoved (text : Array Nat) (regions : List Region) (j : Nat) : Bool :=
-  isCrlf text j && !regions.any (fun r => r.1 ≤ j && j ≤ r.2)
+/-- 取り除く CR。連続する CR の直後に LF がある。 -/
+def isRemoved (text : Array Nat) (j : Nat) : Bool :=
+  char text j == 13 && decide (runEnd text j < text.size ∧ char text (runEnd text j) = 10)
+
+/-- 残る文字の、変換後の値。 -/
+def value (text : Array Nat) (j : Nat) : Nat := if char text j = 13 then 10 else char text j
 
 /-- `[0, n)` のうち取り除く位置。 -/
-def deleted (text : Array Nat) (regions : List Region) (n : Nat) : List Nat :=
-  (List.range n).filter (isRemoved text regions)
+def deleted (text : Array Nat) (n : Nat) : List Nat := (List.range n).filter (isRemoved text)
 
 /-- `[0, n)` のうち残る文字。 -/
-def kept (text : Array Nat) (regions : List Region) (n : Nat) : List Nat :=
-  ((List.range n).filter (fun j => !isRemoved text regions j)).map (char text)
+def kept (text : Array Nat) (n : Nat) : List Nat :=
+  ((List.range n).filter (fun j => !isRemoved text j)).map (value text)
 
 /-- 除いた各位置の、変換後の位置。`n` はそれまでに除いた数。 -/
 def shifted (n : Nat) : List Nat → List Nat
@@ -68,54 +85,17 @@ def shifted (n : Nat) : List Nat → List Nat
 
 /-! ### 証明 -/
 
-theorem advance_spec {regions : List Region} (h : Separated regions) (j region : Nat)
-    (hr : ∀ i, i < region → i < regions.length → (regionAt regions i).2 < j) :
-    (∀ i, i < advance regions j region → i < regions.length → (regionAt regions i).2 < j) ∧
-    ((advance regions j region < regions.length ∧
-        (regionAt regions (advance regions j region)).1 ≤ j) ↔
-      regions.any (fun r => r.1 ≤ j && j ≤ r.2) = true) := by
-  fun_induction advance regions j region with
-  | case1 region hc ih =>
-    refine ih (fun i hi hin => ?_)
-    by_cases he : i = region
-    · rw [he]; exact hc.2
-    · exact hr i (by omega) hin
-  | case2 region hc =>
-    refine ⟨hr, ?_⟩
-    rw [List.any_eq_true]
-    simp only [Bool.and_eq_true, decide_eq_true_eq]
-    constructor
-    · rintro ⟨h1, h2⟩
-      have : regionAt regions region = regions[region] := by simp [regionAt, h1]
-      refine ⟨regions[region], List.getElem_mem h1, ?_, ?_⟩ <;> rw [← this]
-      · exact h2
-      · simp only [h1, true_and] at hc; omega
-    · rintro ⟨x, hx, h1, h2⟩
-      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
-      have he : regionAt regions i = regions[i] := by simp [regionAt, hi]
-      rw [← he] at h1 h2
-      by_cases hir : i < region
-      · have := hr i hir hi; omega
-      · refine ⟨by omega, ?_⟩
-        by_cases heq : i = region
-        · rw [← heq]; exact h1
-        · have := h.get (i := region) (j := i) (by omega) hi
-          have := h.valid_at (i := region) (by omega)
-          omega
-
-theorem kept_succ (text : Array Nat) (regions : List Region) (n : Nat) :
-    kept text regions (n + 1) =
-      kept text regions n ++ if isRemoved text regions n then [] else [char text n] := by
+theorem kept_succ (text : Array Nat) (n : Nat) :
+    kept text (n + 1) = kept text n ++ if isRemoved text n then [] else [value text n] := by
   unfold kept
   rw [List.range_succ, List.filter_append, List.map_append]
-  cases h : isRemoved text regions n <;> simp [h]
+  cases h : isRemoved text n <;> simp [h]
 
-theorem deleted_succ (text : Array Nat) (regions : List Region) (n : Nat) :
-    deleted text regions (n + 1) =
-      deleted text regions n ++ if isRemoved text regions n then [n] else [] := by
+theorem deleted_succ (text : Array Nat) (n : Nat) :
+    deleted text (n + 1) = deleted text n ++ if isRemoved text n then [n] else [] := by
   unfold deleted
   rw [List.range_succ, List.filter_append]
-  cases h : isRemoved text regions n <;> simp [h]
+  cases h : isRemoved text n <;> simp [h]
 
 theorem shifted_append (n : Nat) (xs : List Nat) (j : Nat) :
     shifted n (xs ++ [j]) = shifted n xs ++ [j - (n + xs.length)] := by
@@ -134,61 +114,114 @@ theorem slice_char {text : Array Nat} {a b : Nat} (h1 : a ≤ b) (h2 : b < text.
     slice text a (b + 1) = slice text a b ++ [char text b] := by
   rw [slice_succ h1 h2]; simp [char, Array.getD, h2]
 
-theorem loop_eq (text : Array Nat) {regions : List Region} (h : Separated regions)
-    (j region copied : Nat) (output removed : List Nat) (hj : j ≤ text.size) (hc : copied ≤ j)
-    (hr : ∀ i, i < region → i < regions.length → (regionAt regions i).2 < j)
-    (ho : output ++ slice text copied j = kept text regions j)
-    (hd : removed = shifted 0 (deleted text regions j)) :
-    loop text regions j region copied output removed =
-      (kept text regions text.size, shifted 0 (deleted text regions text.size)) := by
-  fun_induction loop text regions j region copied output removed with
-  | case1 j region copied output removed hlt hcr region' hin ih =>
-    obtain ⟨a1, a2⟩ := advance_spec h j region hr
-    have hn : isRemoved text regions j = false := by
-      rw [isRemoved, a2.mp hin]; simp
-    refine ih (by omega) (by omega) (fun i hi hin => ?_) ?_ ?_
-    · have := a1 i hi hin; omega
-    · rw [slice_char hc (by omega), ← List.append_assoc, ho, kept_succ, hn]; simp
-    · rw [deleted_succ, hn, hd]; simp
-  | case2 j region copied output removed hlt hcr region' hin ih =>
-    obtain ⟨a1, a2⟩ := advance_spec h j region hr
-    have hn : isRemoved text regions j = true := by
-      rw [isRemoved, hcr, Bool.eq_false_iff.mpr (fun h => hin (a2.mpr h))]; rfl
-    refine ih (by omega) (Nat.le_refl _) (fun i hi hin => ?_) ?_ ?_
-    · have := a1 i hi hin; omega
-    · rw [slice_self, ho, kept_succ, hn]; simp
-    · rw [deleted_succ, hn, hd, shifted_length]; simp [shifted_append]
-  | case3 j region copied output removed hlt hcr ih =>
-    have hn : isRemoved text regions j = false := by
-      rw [isRemoved, Bool.eq_false_iff.mpr hcr]; rfl
-    refine ih (by omega) (by omega) (fun i hi hin => ?_) ?_ ?_
-    · have := hr i hi hin; omega
-    · rw [slice_char hc (by omega), ← List.append_assoc, ho, kept_succ, hn]; simp
-    · rw [deleted_succ, hn, hd]; simp
-  | case4 j region copied output removed hge =>
-    by_cases he : j = text.size
-    · rw [← he, ho, hd]
-    · obtain he : text.size = j + 1 := by omega
-      have hn : isRemoved text regions j = false := by simp [isRemoved, isCrlf, he]
-      rw [he, slice_char hc (by omega), ← List.append_assoc, ho, hd, kept_succ, deleted_succ, hn]
-      simp
+/-- 連続する CR は、どれも同じ終わりを持つ。 -/
+theorem run_spec (text : Array Nat) (i : Nat) :
+    ∀ j, i ≤ j → j < runEnd text i → char text j = 13 ∧ runEnd text j = runEnd text i := by
+  fun_induction runEnd text i with
+  | case1 i hc ih =>
+    intro j h1 h2
+    by_cases h : j = i
+    · subst h
+      exact ⟨hc.2, by rw [runEnd, ite_eq_left hc]⟩
+    · exact ih j (by omega) h2
+  | case2 i hc => intro j h1 h2; omega
 
-/-- 変換後の文字列は、取り除く CR のほかをすべて元の順に並べたもの。 -/
-theorem convert_output (text : Array Nat) {regions : List Region} (h : Separated regions) :
-    convert text regions =
-      (kept text regions text.size, shifted 0 (deleted text regions text.size)) :=
-  loop_eq text h 0 0 0 [] [] (Nat.zero_le _) (Nat.le_refl _) (by omega)
-    (by simp [slice_self, kept]) (by simp [deleted, shifted])
+theorem run_removed {text : Array Nat} {i n : Nat}
+    (h : ∀ j, i ≤ j → j < i + n → isRemoved text j = true) :
+    kept text (i + n) = kept text i ∧
+      push (shifted 0 (deleted text i)) i n = shifted 0 (deleted text (i + n)) := by
+  induction n generalizing i with
+  | zero => exact ⟨rfl, rfl⟩
+  | succ n ih =>
+    have hi := h i (Nat.le_refl _) (by omega)
+    obtain ⟨h1, h2⟩ := ih (i := i + 1) (fun j a b => h j (by omega) (by omega))
+    rw [show i + (n + 1) = i + 1 + n by omega]
+    constructor
+    · rw [h1, kept_succ, hi]; simp
+    · rw [← h2, push, deleted_succ, hi, shifted_length]; simp [shifted_append]
 
-/-- 変換後に隣り合う 2 文字 `a`、`b` の前が CR なら、元のソースでも隣り合っていた。したがって、
-変換後の CRLF はどれも元のソースにあった CRLF である。 -/
-theorem no_new_crlf (text : Array Nat) (regions : List Region) {a b : Nat} (hab : a < b)
-    (hbetween : ∀ c, a < c → c < b → isRemoved text regions c = true)
-    (ha : char text a = 13) : b = a + 1 := by
-  by_cases h : b = a + 1
-  · exact h
-  · have h1 := hbetween (a + 1) (by omega) (by omega)
-    simp [isRemoved, isCrlf, ha] at h1
+theorem run_replaced {text : Array Nat} {i n : Nat}
+    (h : ∀ j, i ≤ j → j < i + n → isRemoved text j = false ∧ char text j = 13) :
+    kept text (i + n) = kept text i ++ List.replicate n 10 ∧
+      deleted text (i + n) = deleted text i := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    obtain ⟨h1, h2⟩ := ih (fun j a b => h j a (by omega))
+    obtain ⟨a, b⟩ := h (i + n) (by omega) (by omega)
+    constructor
+    · rw [← Nat.add_assoc, kept_succ, h1, a, List.replicate_succ']; simp [value, b]
+    · rw [← Nat.add_assoc, deleted_succ, h2, a]; simp
+
+theorem loop_eq (text : Array Nat) (i copied : Nat) (output removed : List Nat)
+    (hi : i ≤ text.size) (hc : copied ≤ i) (ho : output ++ slice text copied i = kept text i)
+    (hd : removed = shifted 0 (deleted text i)) :
+    loop text i copied output removed =
+      (kept text text.size, shifted 0 (deleted text text.size)) := by
+  fun_induction loop text i copied output removed with
+  | case1 i copied output removed hlt hcr hlf ih =>
+    have hle := le_runEnd text i
+    obtain ⟨h1, h2⟩ := run_removed (text := text) (i := i) (n := runEnd text i - i)
+      (fun j a b => by
+        obtain ⟨c, e⟩ := run_spec text i j a (by omega)
+        simp [isRemoved, c, e, hlf])
+    rw [Nat.add_sub_cancel' hle] at h1 h2
+    exact ih (runEnd_le hi) (Nat.le_refl _) (by rw [slice_self, ho, h1]; simp) (by rw [hd, h2])
+  | case2 i copied output removed hlt hcr hlf ih =>
+    have hle := le_runEnd text i
+    obtain ⟨h1, h2⟩ := run_replaced (text := text) (i := i) (n := runEnd text i - i)
+      (fun j a b => by
+        obtain ⟨c, e⟩ := run_spec text i j a (by omega)
+        refine ⟨?_, c⟩
+        rw [isRemoved, e, decide_eq_false hlf, Bool.and_false])
+    rw [Nat.add_sub_cancel' hle] at h1 h2
+    exact ih (runEnd_le hi) (Nat.le_refl _) (by rw [slice_self, ho, h1]; simp) (by rw [hd, h2])
+  | case3 i copied output removed hlt hcr ih =>
+    have hn : isRemoved text i = false := by simp [isRemoved, hcr]
+    refine ih hlt (by omega) ?_ ?_
+    · rw [slice_char hc hlt, ← List.append_assoc, ho, kept_succ, hn]; simp [value, hcr]
+    · rw [deleted_succ, hn, hd]; simp
+  | case4 i copied output removed hge =>
+    obtain rfl : i = text.size := by omega
+    rw [ho, hd]
+
+/-- 変換後の文字列は、取り除く CR のほかをすべて元の順に並べ、残った CR を LF にしたもの。 -/
+theorem convert_output (text : Array Nat) :
+    convert text = (kept text text.size, shifted 0 (deleted text text.size)) :=
+  loop_eq text 0 0 [] [] (Nat.zero_le _) (Nat.le_refl _) (by simp [slice_self, kept])
+    (by simp [deleted, shifted])
+
+theorem convert_no_cr (text : Array Nat) : 13 ∉ (convert text).1 := by
+  rw [convert_output]
+  intro h
+  obtain ⟨j, _, h⟩ := List.mem_map.mp h
+  unfold value at h
+  split at h
+  · cases h
+  · contradiction
+
+/-- CR がなければ、何も変えない。 -/
+theorem loop_clean (text : Array Nat) (h : ∀ i, char text i ≠ 13) (i copied : Nat)
+    (output removed : List Nat) :
+    loop text i copied output removed = (output ++ slice text copied text.size, removed) := by
+  fun_induction loop text i copied output removed with
+  | case1 i _ _ _ _ hcr => exact absurd hcr (h i)
+  | case2 i _ _ _ _ hcr => exact absurd hcr (h i)
+  | case3 _ _ _ _ _ _ ih => exact ih
+  | case4 => rfl
+
+theorem convert_idempotent (text : Array Nat) :
+    convert (convert text).1.toArray = ((convert text).1, []) := by
+  have hn := convert_no_cr text
+  generalize (convert text).1 = output at hn
+  rw [convert, loop_clean, slice_full]
+  · simp
+  · intro i h
+    unfold char at h
+    by_cases hi : i < output.length
+    · simp only [Array.getD, List.size_toArray, hi, dite_true] at h
+      exact hn (h ▸ List.getElem_mem hi)
+    · simp [Array.getD, hi] at h
 
 theorem original_shifted (p : Nat) (js : List Nat) (n : Nat) (hs : js.Pairwise (· < ·))
     (hn : ∀ j ∈ js, n ≤ j) :
@@ -228,19 +261,24 @@ theorem original_shifted (p : Nat) (js : List Nat) (n : Nat) (hs : js.Pairwise (
       have := hall x m
       simp; omega
 
-/-- `original` が返す位置より前に残る文字は、ちょうど `p` 個。構文エラーの位置は、変換後と同じ
-文字を指す。 -/
-theorem original_spec (text : Array Nat) {regions : List Region} (h : Separated regions) (p : Nat) :
-    let q := original (convert text regions).2 p
-    q = p + (deleted text regions text.size).countP (· < q) := by
-  rw [convert_output text h]
+/-- `original` が返す位置より前に残る文字は、ちょうど `p` 個。診断の位置は、変換後と同じ文字を
+指す。 -/
+theorem original_spec (text : Array Nat) (p : Nat) :
+    let q := original (convert text).2 p
+    q = p + (deleted text text.size).countP (· < q) := by
+  rw [convert_output text]
   dsimp only [original]
-  have := original_shifted p (deleted text regions text.size) 0
+  have := original_shifted p (deleted text text.size) 0
     (List.pairwise_lt_range.filter _) (by simp)
   rw [Nat.add_zero] at this
   rw [this]
 
 /-! ### SH014 -/
+
+/-- `j` から始まる CRLF があり、その直前は CR ではない。 -/
+def isCrlf (text : Array Nat) (j : Nat) : Bool :=
+  j + 1 < text.size && char text (j + 1) == 10 && char text j == 13 &&
+    (j == 0 || char text (j - 1) != 13)
 
 /-- 修正の編集。`isCovered` は、その位置の診断が抑制されているかどうか。 -/
 def edits (text : Array Nat) (isCovered : Nat → Bool) : List Fix.Edit :=

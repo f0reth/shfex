@@ -13,20 +13,10 @@ pub(all) struct Values {
   dialect : String?
   select : Array[String]?
   ignore : Array[String]?
-  indent_style : String?
-  indent_width : Int32?
-  line_ending : String?
 }
 
 ///|
-let no_values : Values = {
-  dialect: None,
-  select: None,
-  ignore: None,
-  indent_style: None,
-  indent_width: None,
-  line_ending: None,
-}
+let no_values : Values = { dialect: None, select: None, ignore: None, }
 
 ///|
 /// `self` にない項目を `lower` で補う。
@@ -35,9 +25,6 @@ fn Values::or(self : Values, lower : Values) -> Values {
     dialect: first(self.dialect, lower.dialect),
     select: first(self.select, lower.select),
     ignore: first(self.ignore, lower.ignore),
-    indent_style: first(self.indent_style, lower.indent_style),
-    indent_width: first(self.indent_width, lower.indent_width),
-    line_ending: first(self.line_ending, lower.line_ending),
   }
 }
 
@@ -82,7 +69,7 @@ pub fn boolean(value : Json, path : String) -> Bool raise InvalidInput {
 }
 
 ///|
-pub fn strings(value : Json, path : String) -> Array[String] raise InvalidInput {
+fn strings(value : Json, path : String) -> Array[String] raise InvalidInput {
   guard value is Array(items) && items.all(item => item is String(_)) else {
     raise InvalidInput("\{path} must be an array of strings")
   }
@@ -98,17 +85,6 @@ pub fn object(
     raise InvalidInput("\{path} must be an object")
   }
   fields
-}
-
-///|
-fn positive_integer(value : Json, path : String) -> Int32 raise InvalidInput {
-  guard value is Number(number, ..) &&
-    number >= 1 &&
-    number <= 2147483647.0 &&
-    number.floor() == number else {
-    raise InvalidInput("\{path} must be a positive integer")
-  }
-  number.to_int()
 }
 
 ///|
@@ -169,31 +145,6 @@ pub fn Values::with_rules(
 }
 
 ///|
-/// 整形の項目を `values` に加える。
-pub fn Values::with_format(
-  self : Values,
-  fields : Map[String, Json],
-  prefix : String,
-) -> Values raise InvalidInput {
-  {
-    ..self,
-    indent_style: optional(
-      fields,
-      prefix,
-      "indentStyle",
-      choice(["space", "tab"]),
-    ),
-    indent_width: optional(fields, prefix, "indentWidth", positive_integer),
-    line_ending: optional(
-      fields,
-      prefix,
-      "lineEnding",
-      choice(["preserve", "lf"]),
-    ),
-  }
-}
-
-///|
 /// ConfigValues と同じ構造のオブジェクト。
 pub fn Values::from_json(
   fields : Map[String, Json],
@@ -202,9 +153,6 @@ pub fn Values::from_json(
   let mut values = { ..no_values, dialect: dialect(fields, prefix), }
   if optional(fields, prefix, "lint", object) is Some(lint) {
     values = values.with_rules(lint, "\{prefix}lint.")
-  }
-  if optional(fields, prefix, "format", object) is Some(format) {
-    values = values.with_format(format, "\{prefix}format.")
   }
   values
 }

@@ -25,7 +25,7 @@ Fixes that may change what a script does, such as quoting variables, are only of
 
 ## Configuration
 
-The nearest `shfex.json` or `shfex.jsonc`, and `.editorconfig`, are used as they are by the command. Where they do not specify the indentation, the indentation of the editor is used. The editor completes and validates both configuration files.
+The nearest `shfex.json` or `shfex.jsonc` is used, as it is by the command. The editor completes and validates it.
 
 These are not processed:
 
@@ -38,7 +38,16 @@ These are not processed:
 | `shfex.lint.run` | When to lint: `onType` (default), `onSave` or `off` |
 | `shfex.backend` | `auto` (default), `js`, or `wasm` for WebAssembly GC. The results are the same |
 
-VS Code keeps a single type of line ending per file. A file that mixes LF and CRLF is therefore converted to one of them when it is saved, unlike with the command.
+## Style
+
+There is one style, and no setting changes it: lines are indented with tabs and end with LF, whatever `.editorconfig` and the indentation of the editor say. Set `editor.tabSize` to change how wide a tab looks. If a script needs a CR as data, [write it as `\r`](https://github.com/f0reth/shfex/blob/main/docs/rules/SH014.md#cr-as-data).
+
+To match, the extension sets these defaults for shell scripts. Your own settings under `[shellscript]` take precedence.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `editor.insertSpaces` | `false` | Typing indents with tabs. In existing files, `editor.detectIndentation` still decides |
+| `files.eol` | `"\n"` | New files use LF, also on Windows |
 
 ## License
 

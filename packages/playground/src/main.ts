@@ -91,10 +91,7 @@ function fix(unsafeFixes: boolean): void {
 }
 
 function format(): void {
-  if (!engine) return;
-  const indent = option("indent");
-  const style = indent === "tab" ? {} : ({ indentStyle: "space", indentWidth: Number(indent) } as const);
-  replace(engine.format(source.value, { dialect: dialect(), ...style }));
+  if (engine) replace(engine.format(source.value, { dialect: dialect() }));
 }
 
 source.value ||= EXAMPLE;

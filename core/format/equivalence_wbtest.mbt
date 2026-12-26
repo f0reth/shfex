@@ -39,22 +39,3 @@ test "only syntactic spaces may change" {
     assert_false(is_accepted(before, after))
   }
 }
-
-///|
-test "syntax errors after the conversion refer to the original source" {
-  // Bash では有効で、POSIX sh では構文エラーになる変数名。
-  let source = "a\r\n\r\nfor 1x in b; do c; done"
-  let document = Document::new(source, @parser.parse(source, Bash))
-  assert_eq(
-    document.convert_to_lf(Bash).source,
-    source.replace_all(old="\r", new=""),
-  )
-  try document.convert_to_lf(Posix) catch {
-    ConversionError(errors) =>
-      assert_eq(errors.map(error => source[error.start:error.end].to_owned()), [
-        "1x",
-      ])
-  } noraise {
-    _ => fail("a syntax error is expected")
-  }
-}

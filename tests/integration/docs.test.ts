@@ -30,3 +30,11 @@ test("the README links to every page", () => {
     rules.map((rule) => [rule, `https://github.com/f0reth/shfex/blob/main/docs/rules/${rule}.md`]),
   );
 });
+
+test("a CR written as data survives formatting", () => {
+  const source = /^```sh\n(.*?)^```$/ms.exec(read("docs/rules/SH014.md"))![1]!;
+  for (const dialect of ["posix", "bash", "zsh"] as const) {
+    expect(engine.format(source, { dialect })).toEqual({ ok: true, output: source, changed: false });
+    expect(engine.lint(source, { dialect }).diagnostics).toEqual([]);
+  }
+});

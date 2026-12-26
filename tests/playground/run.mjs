@@ -63,7 +63,6 @@ try {
     assert.equal(await source.inputValue(), "#!/bin/sh\nif true\nthen echo $(date); echo $1; fi\n");
     await page.getByRole("button", { name: "Fix (unsafe)" }).click();
     await expectStatus("No problems (posix)");
-    await page.getByLabel("Indentation").selectOption("2");
     await page.getByRole("button", { name: "Format" }).click();
     assert.equal(await source.inputValue(), '#!/bin/sh\nif true; then echo "$(date)"; echo "$1"; fi\n');
 

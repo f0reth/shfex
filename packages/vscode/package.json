@@ -61,6 +61,12 @@
         }
       }
     },
+    "configurationDefaults": {
+      "[shellscript]": {
+        "editor.insertSpaces": false,
+        "files.eol": "\n"
+      }
+    },
     "languages": [
       { "id": "jsonc", "filenames": ["shfex.json"] },
       { "id": "shellscript", "extensions": [".bats"] }

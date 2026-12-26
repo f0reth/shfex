@@ -35,7 +35,7 @@ npm run bench:cli   # CLI の総実行時間
 | `core/suppression` | 抑制コメント |
 | `core/fix` | 自動修正の選択と適用 |
 | `core/format` | Formatter と等価性の判定 |
-| `core/config` | 設定ファイルと `.editorconfig` の解釈 |
+| `core/config` | 設定ファイルの解釈 |
 | `core/bench` | ベンチマークと Fuzz Test 用の FFI |
 | `packages/shfex` | npm パッケージ。CLI は `src/cli.ts` と `src/cli/` |
 | `packages/vscode` | VS Code 拡張機能 |

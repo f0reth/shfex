@@ -38,8 +38,8 @@ function fix(shell: Shell, source: string) {
   return result.output;
 }
 
-function format(shell: Shell, source: string, lineEnding: "preserve" | "lf" = "preserve") {
-  const result = engine.format(source, { dialect: SHELLS[shell].dialect, lineEnding });
+function format(shell: Shell, source: string) {
+  const result = engine.format(source, { dialect: SHELLS[shell].dialect });
   if (!result.ok) throw new Error("the source is invalid");
   expect(result.changed).toBe(true);
   return result.output;
@@ -82,7 +82,7 @@ echo "$a" ; cat  <<-A | tr a b ; echo   $?
     expect(execute(shell, format(shell, source))).toEqual(execute(shell, source));
   });
 
-  // シェルは CR を直前の単語の一部として扱う。19章のとおり、単純なコマンドだけを対象とする。
+  // 整形は改行コードを LF にしてから行うため、LF にした入力と比較する。
   test.each([
     ["spaces before CRLF", "echo   hi   >out \r\necho  a  >b\r\n"],
     ["semicolons before CRLF", "echo  hi ;\r\necho  a;\r\n  echo b\r\n"],
@@ -91,18 +91,11 @@ echo "$a" ; cat  <<-A | tr a b ; echo   $?
     ["a final CR", "echo  a\r\n  printf  '%s'  b\r"],
     ["mixed", "echo  a\r\n  echo b\n\n\ncat  <<A\r\nx\r\nA\r\n"],
     ["quotes", "echo  'a \r\n b' \"c \r\n\" >out\r\n"],
-  ])("preserve keeps the behavior of CRLF scripts: %s", (_name, source) => {
-    expect(execute(shell, format(shell, source))).toEqual(execute(shell, source));
-  });
-
-  test("lf makes a CRLF script work", () => {
-    const source = "if true\r\nthen  echo a >out\r\nfi\r\n";
-    expect(execute(shell, format(shell, source, "lf"))).toEqual({
-      status: 0,
-      stdout: "",
-      stderr: "",
-      files: [["out", "a\n"]],
-    });
+    ["compound commands", "if true\r\nthen  echo a >out\r\nfi\r\n"],
+    ["CR alone and before CRLF", "if true\rthen  echo a\r\r\nfi\recho  'b\rc'\r"],
+  ])("formatting keeps the behavior of the script converted to LF: %s", (_name, source) => {
+    const converted = source.replace(/\r+\n|\r/g, "\n");
+    expect(execute(shell, format(shell, source))).toEqual(execute(shell, converted));
   });
 });
 

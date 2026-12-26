@@ -193,11 +193,7 @@ export async function format(engine: Engine, options: FormatOptions): Promise<nu
     isFilter,
     handle(input) {
       const { path, filename, config, source } = input;
-      const result = engine.format(source, {
-        ...config.format,
-        dialect: config.dialect,
-        filename,
-      });
+      const result = engine.format(source, { dialect: config.dialect, filename });
       if (!result.ok) {
         const { diagnostics } = result;
         if (diagnostics[0]?.code === "unsupported-dialect") return rejectDialect(input, diagnostics);

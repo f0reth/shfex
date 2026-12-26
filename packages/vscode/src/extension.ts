@@ -6,9 +6,9 @@ import { Formatter } from "./formatter.js";
 import { SettingsLoader } from "./settings.js";
 
 /** 内容が変わると、他の文書の結果も変わりうるファイル。 */
-const CONFIG_FILES = "**/{shfex.json,shfex.jsonc,.editorconfig,.gitignore,.ignore,info/exclude}";
+const CONFIG_FILES = "**/{shfex.json,shfex.jsonc,.gitignore,.ignore,info/exclude}";
 /** 保存した場合に、監視の対象外でも反映するファイル。`extends` で参照されるファイルの名前は決まっていない。 */
-const SAVED_CONFIG_FILES = /\.jsonc?$|\/(?:\.editorconfig|\.gitignore|\.ignore|info\/exclude)$/;
+const SAVED_CONFIG_FILES = /\.jsonc?$|\/(?:\.gitignore|\.ignore|info\/exclude)$/;
 
 /** 戻り値はテストと計測で使う。 */
 export function activate({ extensionUri, subscriptions }: vscode.ExtensionContext): EngineClient {

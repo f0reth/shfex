@@ -24,14 +24,11 @@ Requires Node.js 20 or later; nothing else needs to be installed. Until 1.0, rul
 | `check --output-format json` | Print the result as JSON |
 | `format --check` | List files that would change, without writing them |
 | `format --diff` | Print the changes, without writing them |
-| `format --line-ending <preserve\|lf>` | Keep CRLF (default), or convert it to LF |
 | `--config <path>` | Use this configuration file for all files |
 | `--dialect <auto\|posix\|bash\|bats\|zsh>` | Shell dialect |
 | `--stdin-filename <path>` | File name that standard input is treated as |
 | `--force-exclude` | Apply exclusions to files given as arguments, for example from pre-commit |
 | `--backend <auto\|js\|wasm>` | `auto` uses WebAssembly GC where it is available, and JavaScript otherwise |
-
-`--line-ending lf` also converts line endings inside quoted strings and here-documents. Review the changes with `--diff` first.
 
 The path `-` reads standard input. `format -` and `check --fix -` write the resulting script to standard output, and nothing if they fail:
 
@@ -124,19 +121,26 @@ shfex uses the nearest `shfex.json` or `shfex.jsonc` in the directory of each fi
     "respectGitignore": true
   },
   "lint": { "ignore": ["SH015"], "exclude": [] },
-  "format": {
-    "indentStyle": "space",
-    "indentWidth": 2,
-    "lineEnding": "lf",
-    "exclude": ["generated/**"]
-  },
+  "format": { "exclude": ["generated/**"] },
   "overrides": [
     { "includes": ["scripts/posix/**"], "dialect": "posix", "lint": { "ignore": ["SH012"] } }
   ]
 }
 ```
 
-`lint.select` limits the enabled rules. Settings not found there come from `indent_style`, `indent_size`, `tab_width` and `end_of_line = lf` in `.editorconfig`. The default indentation is a tab.
+`lint.select` limits the enabled rules.
+
+## Style
+
+There is one style, as with `gofmt`, and no setting changes it: lines are indented with tabs and end with LF. `.editorconfig` is not used. The width of a tab is up to your editor.
+
+CRLF and lone CR characters become LF, also inside quoted strings and here-documents, which can change what a script does. Review the changes with `--diff` first. If a script needs a CR as data, [write it as `\r`](https://github.com/f0reth/shfex/blob/main/docs/rules/SH014.md#cr-as-data). Files that are excluded, or have `# shfex-ignore-file format`, are left as they are.
+
+On Windows, Git may check out scripts with CRLF, and `format --check` then fails. Add this line to `.gitattributes`:
+
+```gitattributes
+*.sh text eol=lf
+```
 
 Formatting can move commands to other lines, so scripts that depend on line numbers, such as `$LINENO`, can print different values afterwards.
 

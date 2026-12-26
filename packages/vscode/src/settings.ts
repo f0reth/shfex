@@ -1,5 +1,5 @@
 // 文書に適用する設定。探索と除外の規則は、CLI でファイルを直接指定し、`--force-exclude` を付けた場合と同じ。
-import type { ConfigValues, ResolvedConfig } from "shfex";
+import type { ResolvedConfig } from "shfex";
 import * as vscode from "vscode";
 import type { EngineClient } from "./client.js";
 import { ancestors, Files, parent, withDrive } from "./files.js";
@@ -26,19 +26,12 @@ export class SettingsLoader {
 
   constructor(private readonly client: EngineClient) {}
 
-  /**
-   * `operation` の対象外なら undefined。誤りがあれば `ConfigError`。
-   * `editorDefaults` は、設定ファイルと `.editorconfig` にない項目だけに使う。
-   */
-  async get(
-    document: vscode.TextDocument,
-    operation: "lint" | "format",
-    editorDefaults: ConfigValues = {},
-  ): Promise<ResolvedConfig | undefined> {
-    const key = JSON.stringify([document.uri.toString(), editorDefaults]);
+  /** `operation` の対象外なら undefined。誤りがあれば `ConfigError`。 */
+  async get(document: vscode.TextDocument, operation: "lint" | "format"): Promise<ResolvedConfig | undefined> {
+    const key = document.uri.toString();
     let settings = this.#cache.get(key);
     if (!settings) {
-      settings = this.#load(fileUri(document), editorDefaults);
+      settings = this.#load(fileUri(document));
       this.#cache.set(key, settings);
       // 一時的な失敗を残さない。
       settings.catch(() => this.#cache.get(key) === settings && this.#cache.delete(key));
@@ -51,39 +44,33 @@ export class SettingsLoader {
     this.#cache.clear();
   }
 
-  async #load(uri: vscode.Uri, editorDefaults: ConfigValues): Promise<ResolvedConfig | undefined> {
+  async #load(uri: vscode.Uri): Promise<ResolvedConfig | undefined> {
     const files = new Files(uri);
     const { path } = uri;
     const top = vscode.workspace.getWorkspaceFolder(uri)?.uri.path.replace(/\/$/, "") ?? parent(path)!;
     if (isInExcludedDirectory(path, top)) return undefined;
-    const config = await this.#resolve(files, withDrive(path), editorDefaults);
+    const config = await this.#resolve(files, withDrive(path));
     if (config.dialect === "auto" && !config.included && OTHER_SHELL.test(path)) return undefined;
     if (config.respectGitignore && (await isIgnored(files, path, top))) return undefined;
     return config;
   }
 
-  async #resolve(files: Files, target: string, editorDefaults: ConfigValues): Promise<ResolvedConfig> {
+  async #resolve(files: Files, target: string): Promise<ResolvedConfig> {
     const located = await Promise.all(
       ancestors(parent(target)!).map(async (directory) => {
-        const paths = ["shfex.json", "shfex.jsonc", ".editorconfig"].map((name) => `${directory}/${name}`);
+        const paths = ["shfex.json", "shfex.jsonc"].map((name) => `${directory}/${name}`);
         const exists = await Promise.all(paths.map((path) => files.isFile(path)));
-        const found = paths.filter((_, i) => exists[i]);
-        return {
-          configs: found.filter((path) => path !== paths[2]),
-          editorConfigs: found.filter((path) => path === paths[2]),
-        };
+        return paths.filter((_, i) => exists[i]);
       }),
     );
-    const configs = located.find(({ configs }) => configs.length > 0)?.configs ?? [];
+    const configs = located.find((paths) => paths.length > 0) ?? [];
     if (configs.length > 1) {
       throw new ConfigError(`${configs[0]}: shfex.json and shfex.jsonc are in the same directory`);
     }
     const request = {
       target,
       configPath: configs[0],
-      editorConfigPaths: located.flatMap(({ editorConfigs }) => editorConfigs),
       files: {} as Record<string, string | null>,
-      editorDefaults,
     };
     for (;;) {
       const result = await this.client.call("resolveConfig", request);

@@ -12,7 +12,6 @@ function accepts(config: unknown): boolean {
   return engine.resolveConfig({ target: "/a.sh", configPath: "/shfex.json", files }).status === "resolved";
 }
 
-const format = { indentStyle: "space", indentWidth: 4, lineEnding: "lf" };
 const rules = { select: schema.definitions.rules.items.enum, ignore: ["SH015"] };
 
 test.each<[boolean, unknown]>([
@@ -25,8 +24,8 @@ test.each<[boolean, unknown]>([
       dialect: "auto",
       files: { extendInclude: ["a"], exclude: ["b"], respectGitignore: false },
       lint: { ...rules, exclude: ["c"] },
-      format: { ...format, exclude: ["d"] },
-      overrides: [{ includes: ["e"], dialect: "posix", lint: rules, format }],
+      format: { exclude: ["d"] },
+      overrides: [{ includes: ["e"], dialect: "posix", lint: rules }],
     },
   ],
   [true, { extends: "./base.json" }],
@@ -40,14 +39,13 @@ test.each<[boolean, unknown]>([
   [false, { files: { respectGitignore: "yes" } }],
   [false, { lint: { select: ["SH999"] } }],
   [false, { lint: { select: "SH001" } }],
-  [false, { format: { indentWidth: 0 } }],
-  [false, { format: { indentWidth: 1.5 } }],
-  [false, { format: { indentWidth: 2147483648 } }],
-  [false, { format: { lineEnding: "crlf" } }],
+  [false, { format: { indentStyle: "tab" } }],
+  [false, { format: { indentWidth: 2 } }],
+  [false, { format: { lineEnding: "lf" } }],
   [false, { overrides: [{}] }],
   [false, { overrides: [{ includes: [], files: {} }] }],
   [false, { overrides: [{ includes: [], lint: { exclude: [] } }] }],
-  [false, { overrides: [{ includes: [], format: { exclude: [] } }] }],
+  [false, { overrides: [{ includes: [], format: {} }] }],
 ])("the schema agrees with the core: %s %j", (valid, config) => {
   expect(accepts(config)).toBe(valid);
   expect(validate(config)).toBe(valid);

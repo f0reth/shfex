@@ -180,25 +180,27 @@ fn failure(
 pub fn format(source : String, options : String) -> String {
   respond(() => {
     let options = parse_object(options)
-    let values = @config.Values::empty().with_format(options, "")
-    match analyze(source, options) {
-      Unsupported(diagnostic) => failure(source, [diagnostic])
+    let normalized = @formatter.convert_to_lf(source)
+    // 診断の位置は、元のソースのものにする。整形を妨げる診断は、修正候補を持たない。
+    let fail = (diagnostics : Array[@diagnostic.Diagnostic]) => {
+      failure(
+        source,
+        diagnostics.map(diagnostic => {
+          ..diagnostic,
+          start: normalized.original(diagnostic.start),
+          end: normalized.original(diagnostic.end),
+        }),
+      )
+    }
+    match analyze(normalized.source, options) {
+      Unsupported(diagnostic) => fail([diagnostic])
       Analyzed(_, parsed, ..) if !parsed.errors.is_empty() =>
-        failure(source, @linter.syntax_errors(parsed))
+        fail(@linter.syntax_errors(parsed))
       Analyzed(dialect, parsed, ..) => {
-        let output = @formatter.format(source, parsed, {
-          dialect,
-          indent: if values.indent_style is Some("space") {
-            " ".repeat(values.indent_width.unwrap_or(2))
-          } else {
-            "\t"
-          },
-          converts_to_lf: values.line_ending is Some("lf"),
-        }) catch {
-          @formatter.ConversionError(errors) =>
-            return failure(source, @linter.syntax_errors({ ..parsed, errors, }))
-          error => raise error
-        }
+        // 整形しないファイルは、改行コードも変えない。
+        let output = @formatter.format(normalized.source, parsed, dialect).unwrap_or(
+          source,
+        )
         {
           "ok": true,
           "output": Json::string(output),
@@ -281,12 +283,8 @@ fn config_request(
   {
     target,
     config_path: @config.optional(request, "", "configPath", @config.string),
-    editor_config_paths: @config.optional(
-      request, "", "editorConfigPaths", @config.strings,
-    ).unwrap_or([]),
     files,
     overrides: config_values(request, "overrides"),
-    editor_defaults: config_values(request, "editorDefaults"),
   }
 }
 
@@ -313,11 +311,6 @@ pub fn resolve_config(request : String) -> String {
           "config": {
             "dialect": Json::string(config.dialect),
             "rules": Json::object(rules),
-            "format": {
-              "indentStyle": Json::string(config.indent_style),
-              "indentWidth": Json::number(config.indent_width.to_double()),
-              "lineEnding": Json::string(config.line_ending),
-            },
             "included": Json::boolean(config.is_included),
             "excluded": {
               "lint": Json::boolean(config.is_lint_excluded),

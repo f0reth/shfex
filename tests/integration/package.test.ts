@@ -30,5 +30,5 @@ test("the packed package can be installed and run", { timeout: 120_000 }, () => 
   writeFileSync(join(root, "a.sh"), "#!/bin/sh\nif a\nthen\nb\nfi\n");
   expect(run("npx --no-install shfex check .")).toBe("");
   expect(run("npx --no-install shfex format .")).toBe("a.sh\n");
-  expect(readFileSync(join(root, "a.sh"), "utf8")).toBe("#!/bin/sh\nif a; then\n  b\nfi\n");
+  expect(readFileSync(join(root, "a.sh"), "utf8")).toBe("#!/bin/sh\nif a; then\n\tb\nfi\n");
 });

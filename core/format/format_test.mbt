@@ -1,17 +1,15 @@
 ///|
 /// 整形結果。もう一度整形しても変わらないことも確認する。
-fn format(
-  source : String,
-  dialect~ : @syntax.Dialect = Bash,
-  indent~ : String = "\t",
-  lf~ : Bool = false,
-) -> String raise {
-  let options : @format.Options = { dialect, indent, converts_to_lf: lf, }
+fn format(source : String, dialect~ : @syntax.Dialect = Bash) -> String raise {
   let once = source => {
-    @format.format(source, @parser.parse(source, dialect), options)
+    let source = @format.convert_to_lf(source).source
+    @format.format(source, @parser.parse(source, dialect), dialect).unwrap_or(
+      source,
+    )
   }
   let output = once(source)
   assert_eq(once(output), output, msg="not idempotent: \{output}")
+  assert_false(output.contains("\r"))
   output
 }
 
@@ -51,10 +49,6 @@ test "the example in the plan" {
     #|  fi
     #|}
   assert_eq(format(source), expected)
-  assert_eq(
-    format(source, indent="  "),
-    expected.replace_all(old="\t", new="  "),
-  )
 }
 
 ///|
@@ -230,36 +224,50 @@ test "constructs reported by SH010 are not hidden" {
 }
 
 ///|
-test "preserve keeps the text around CRLF" {
-  check({
-    // CR を文字とみなすシェルでは、直前の空白と `;` を除くと結果が変わる。
-    "a  b >c \r\nd ;\r\n": "a b >c \r\nd ;\r\n",
-    "a  \\\r\n   b\r\n": "a  \\\r\n\tb\r\n",
-    "a  \\\r\n": "a  \\\r\n",
-    "a\r\nb": "a\r\nb",
-    "a\r\n\r\n\r\nb\n": "a\r\n\r\nb\n",
-    "if a\r\nthen\r\nb\r\nfi\r\n": "if a; then\r\n\tb\r\nfi\r\n",
-    // 新しい改行は、直前の改行コードに合わせる。
-    "{ a\r\nb; }\nc": "{\r\n\ta\r\n\tb\r\n}\nc\n",
-    "a 'b\r\nc' \\\r\n d\r\n": "a 'b\r\nc' \\\r\n\td\r\n",
-    "cat <<A\r\n b\r\nA\r\n": "cat <<A\r\n b\r\nA\r\n",
-    // 単独の CR。
-    "a\r \nb\r": "a\r \nb\r",
-  })
+test "line endings are converted to LF" {
+  for
+    source, expected in {
+      "": "",
+      "a\r\nb\n": "a\nb\n",
+      "a\r\r\n\r\r\r\nb": "a\n\nb",
+      "a\rb\r\rc": "a\nb\n\nc",
+      "\r": "\n",
+      "\r\ra\r\n\r": "\n\na\n\n",
+      "é\r😀": "é\n😀",
+    } {
+    assert_eq(@format.convert_to_lf(source).source, expected, msg=source)
+  }
 }
 
 ///|
-test "lf converts everything except for the suppressed ranges" {
-  for
-    source, expected in {
-      "a  b ;\r\nc": "a b\nc\n",
-      "a 'b\r\nc' \\\r\n d\r\n": "a 'b\nc' \\\n\td\n",
-      "cat <<A\r\n b\r\nA\r\n": "cat <<A\n b\nA\n",
-      "a\rb\r\n": "a\rb\n",
-      "# shfex-ignore format\r\na=(\r\n1  2\r\n)\r\nb\r\n": "# shfex-ignore format\na=(\r\n1  2\r\n)\r\nb\n",
-    } {
-    assert_eq(format(source, lf=true), expected, msg=source)
-  }
+test "offsets refer to the source before the conversion" {
+  let source = "ab\r\r\nc\rd\r\ne"
+  let converted = @format.convert_to_lf(source)
+  assert_eq(converted.source, "ab\nc\nd\ne")
+  assert_eq(
+    Array::makei(converted.source.length() + 1, offset => {
+      converted.original(offset)
+    }),
+    // 除いた CR の直後の LF は、CR の位置から始まる。
+    [0, 1, 2, 5, 6, 7, 8, 10, 11],
+  )
+}
+
+///|
+test "no CR is left" {
+  check({
+    "a  b >c \r\nd ;\r\n": "a b >c\nd\n",
+    "a\r\n\r\n\r\nb": "a\n\nb\n",
+    "if a\r\nthen\r\nb\r\nfi\r\n": "if a; then\n\tb\nfi\n",
+    "{ a\r\nb; }\nc": "{\n\ta\n\tb\n}\nc\n",
+    "a 'b\r\nc\rd\r\r\n' \"e\r\" \\\r\n f\r\n": "a 'b\nc\nd\n' \"e\n\" \\\n\tf\n",
+    "a \\\r  b\r": "a \\\n\tb\n",
+    "a  \\\r\n": "a\n",
+    "cat <<A\r\n b\rc\r\nA\r\n": "cat <<A\n b\nc\nA\n",
+    "a\r \nb\r": "a\n\nb\n",
+    "# shfex-ignore format\r\na=(\r\n1  2\r)\r\nb  c\r\n": "# shfex-ignore format\na=(\n1  2\n)\nb c\n",
+    "# shfex-ignore-start format\r\n a  b\r# shfex-ignore-end format\rc  d": "# shfex-ignore-start format\n a  b\n# shfex-ignore-end format\nc d\n",
+  })
 }
 
 ///|

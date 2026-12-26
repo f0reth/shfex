@@ -185,25 +185,59 @@ test "format" {
     @api.format("echo  \"é\"", "{}"),
     "{\"ok\":true,\"output\":\"echo \\\"é\\\"\\n\",\"changed\":true}",
   )
-  for
-    options, output in {
-      "{}": "{\\r\\n\\ta\\r\\n}\\r\\n",
-      "{\"indentStyle\":\"space\"}": "{\\r\\n  a\\r\\n}\\r\\n",
-      "{\"indentStyle\":\"space\",\"indentWidth\":4,\"lineEnding\":\"lf\"}": "{\\n    a\\n}\\n",
-    } {
-    assert_eq(
-      @api.format("{\r\na\r\n}\r\n", options),
-      "{\"ok\":true,\"output\":\"\{output}\",\"changed\":true}",
-    )
-  }
   // 改行コードだけの変更も含む。
   assert_eq(
-    @api.format("a\r\n", "{\"lineEnding\":\"lf\"}"),
+    @api.format("a\r\n", "{}"),
     "{\"ok\":true,\"output\":\"a\\n\",\"changed\":true}",
   )
   assert_eq(
-    @api.format("a\r\n", "{}"),
-    "{\"ok\":true,\"output\":\"a\\r\\n\",\"changed\":false}",
+    @api.format("a\n", "{}"),
+    "{\"ok\":true,\"output\":\"a\\n\",\"changed\":false}",
+  )
+}
+
+///|
+test "format resolves the dialect and parses after the conversion to LF" {
+  assert_eq(
+    @api.format("#!/bin/zsh\rif [[ a ]] {\rb  c\r}\r", "{}"),
+    "{\"ok\":true,\"output\":\"#!/bin/zsh\\nif [[ a ]] {\\n\\tb c\\n}\\n\",\"changed\":true}",
+  )
+}
+
+///|
+test "format does not change suppressed files" {
+  for source in ["a  b\r\nc\rd\r\r\n", "a  b"] {
+    let source = "# shfex-ignore-file format\n\{source}"
+    assert_eq(
+      @api.format(source, "{}"),
+      ({ "ok": true, "output": Json::string(source), "changed": false } : Json).stringify(),
+    )
+  }
+}
+
+///|
+test "format reports positions in the original source" {
+  let failure = (code, message, start, end) => {
+    "{\"ok\":false,\"diagnostics\":[{\"code\":\"\{code}\",\"message\":\"\{message}\",\"severity\":\"error\",\"range\":{\"start\":{\"line\":0,\"character\":\{start}},\"end\":{\"line\":0,\"character\":\{end}}},\"fixes\":[]}]}"
+  }
+  // 行は LF で区切る。
+  assert_eq(
+    @api.format("a\rfi\r\r\n", "{}"),
+    failure("syntax-error", "unexpected `fi`", 2, 4),
+  )
+  assert_eq(
+    @api.format("#!/bin/ksh\ra", "{}"),
+    failure("unsupported-dialect", "unsupported shell dialect: `ksh`", 7, 10),
+  )
+  // 単独の CR も改行になるため、`;` が行頭に来る。
+  let result = @api.format("{ a\nb\r; }", "{}")
+  assert_true(
+    result.contains("\"range\":{\"start\":{\"line\":1,\"character\":2}"),
+  )
+  // 除いた CR より後ろの位置。
+  let result = @api.format("a\r\r\nb; fi\r\n", "{}")
+  assert_true(
+    result.contains("\"range\":{\"start\":{\"line\":1,\"character\":3}"),
   )
 }
 
@@ -279,17 +313,10 @@ test "options are validated against the public types" {
     @api.fix("", "{\"unsafeFixes\":\"false\"}"),
     error("unsafeFixes must be a boolean"),
   )
-  for
-    options, message in {
-      "{\"filename\":42}": "filename must be a string",
-      "{\"indentStyle\":\"tabs\"}": "indentStyle must be \"space\" or \"tab\": \"tabs\"",
-      "{\"indentWidth\":\"2\"}": "indentWidth must be a positive integer",
-      "{\"indentWidth\":0}": "indentWidth must be a positive integer",
-      "{\"indentWidth\":1.5}": "indentWidth must be a positive integer",
-      "{\"lineEnding\":\"crlf\"}": "lineEnding must be \"preserve\" or \"lf\": \"crlf\"",
-    } {
-    assert_eq(@api.format("", options), error(message))
-  }
+  assert_eq(
+    @api.format("", "{\"filename\":42}"),
+    error("filename must be a string"),
+  )
 }
 
 ///|
@@ -300,9 +327,7 @@ test "config requests are validated against the public types" {
       "{\"target\":\"/a.sh\"}": "files must be an object",
       "{\"target\":\"/a.sh\",\"files\":{\"/b\":1}}": "files[\"/b\"] must be a string or null",
       "{\"target\":\"/a.sh\",\"files\":{},\"configPath\":null}": "configPath must be a string",
-      "{\"target\":\"/a.sh\",\"files\":{},\"editorConfigPaths\":\"/b\"}": "editorConfigPaths must be an array of strings",
       "{\"target\":\"/a.sh\",\"files\":{},\"overrides\":{\"lint\":{\"select\":2}}}": "overrides.lint.select must be an array of strings",
-      "{\"target\":\"/a.sh\",\"files\":{},\"editorDefaults\":{\"format\":{\"indentWidth\":-1}}}": "editorDefaults.format.indentWidth must be a positive integer",
     } {
     assert_eq(@api.resolve_config(request), error(message))
   }
@@ -312,21 +337,17 @@ test "config requests are validated against the public types" {
 test "valid options and config requests are accepted" {
   let source_options = "\"dialect\":\"auto\",\"filename\":\"a.sh\""
   let rules = "{\"select\":[\"SH001\"],\"ignore\":[]}"
-  let format = "\"indentStyle\":\"space\",\"indentWidth\":4,\"lineEnding\":\"lf\""
-  let values = "{\"dialect\":\"posix\",\"lint\":\{rules},\"format\":{\{format}}}"
+  let values = "{\"dialect\":\"posix\",\"lint\":\{rules}}"
   assert_eq(
     @api.fix("", "{\{source_options},\"rules\":\{rules},\"unsafeFixes\":true}"),
     @api.fix("", "{}"),
   )
-  assert_eq(
-    @api.format("", "{\{source_options},\{format}}"),
-    @api.format("", "{}"),
-  )
+  assert_eq(@api.format("", "{\{source_options}}"), @api.format("", "{}"))
   assert_eq(
     @api.resolve_config(
-      "{\"target\":\"/a.sh\",\"files\":{\"/b\":null},\"overrides\":\{values},\"editorDefaults\":{}}",
+      "{\"target\":\"/a.sh\",\"files\":{\"/b\":null},\"overrides\":\{values}}",
     ),
-    "{\"status\":\"resolved\",\"config\":{\"dialect\":\"posix\",\"rules\":\{rules},\"format\":{\{format}},\"included\":false,\"excluded\":{\"lint\":false,\"format\":false},\"respectGitignore\":true}}",
+    "{\"status\":\"resolved\",\"config\":{\"dialect\":\"posix\",\"rules\":\{rules},\"included\":false,\"excluded\":{\"lint\":false,\"format\":false},\"respectGitignore\":true}}",
   )
 }
 

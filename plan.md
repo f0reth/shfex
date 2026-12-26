@@ -15,6 +15,8 @@ shfex は、MoonBit で開発する高速・クロスプラットフォームな
 
 ShellCheck や shfmt などとの互換は目標とせず、何を指摘し、どう整形するかは shfex が独自に判断する。
 
+整形のスタイルは gofmt のように 1 つだけにする。同じスクリプトは、誰がどの環境で整形しても同じ結果になる。スタイルを変える設定、CLI オプション、API のオプションは設けず、`.editorconfig` とエディターのインデントの設定も使わない。
+
 ### 基本方針
 
 - コアロジックは MoonBit で実装し、プラットフォーム固有の処理を分離する。
@@ -231,7 +233,6 @@ else console.error(result.diagnostics);
 type Backend = "auto" | "js" | "wasm";
 type ResolvedDialect = "posix" | "bash" | "bats" | "zsh";
 type Dialect = "auto" | ResolvedDialect;
-type LineEnding = "preserve" | "lf";
 interface EngineOptions { backend?: Backend }
 
 /** 0 始まり。character は UTF-16 コードユニット単位。 */
@@ -277,14 +278,8 @@ interface FixOptions extends LintOptions {
   /** true なら unsafe な修正も適用。既定は false。 */
   unsafeFixes?: boolean;
 }
-interface FormatOptions extends SourceOptions {
-  /** 既定は "tab"。 */
-  indentStyle?: "space" | "tab";
-  /** "space" の場合の幅。1 以上の整数。既定は 2。 */
-  indentWidth?: number;
-  /** 既定は "preserve"。"lf" は引用文字列や Here Document 内も変換。 */
-  lineEnding?: LineEnding;
-}
+/** スタイルは 1 つだけで、変更できない。 */
+type FormatOptions = SourceOptions;
 
 interface LintResult {
   /** 解析に使った方言。未対応の方言なら null。 */
@@ -307,7 +302,6 @@ type FixResult =
 interface ConfigValues {
   dialect?: Dialect;
   lint?: RuleSelection;
-  format?: Pick<FormatOptions, "indentStyle" | "indentWidth" | "lineEnding">;
 }
 /** パスはすべて "/" 区切りの絶対パス。 */
 interface ConfigRequest {
@@ -315,19 +309,14 @@ interface ConfigRequest {
   target: string;
   /** 使用する設定ファイル。なければ省略。 */
   configPath?: string;
-  /** 対象に近い順の .editorconfig。 */
-  editorConfigPaths?: string[];
   /** 読み込み済みの設定ファイルの内容。存在しなければ null。 */
   files: Record<string, string | null>;
   /** CLI オプション。 */
   overrides?: ConfigValues;
-  /** VS Code の tabSize / insertSpaces。 */
-  editorDefaults?: ConfigValues;
 }
 interface ResolvedConfig {
   dialect: Dialect;
   rules: RuleSelection;
-  format: Required<NonNullable<ConfigValues["format"]>>;
   /** files.extendInclude に一致するか。 */
   included: boolean;
   /** files.exclude と、lint.exclude / format.exclude を反映した除外の有無。 */
@@ -357,7 +346,7 @@ declare function createEngine(options?: EngineOptions): Promise<Engine>;
 - `lint`: 構文エラーがあっても、回復できた範囲の診断を返す。回復後の構造は実際と異なりうるため、ルールの診断は最初の構文エラーより前だけとする。構文エラーは 20 件までとする。
 - `format` / `fix`: 構文エラーがあれば `ok: false` を返し、ソースを変更しない。
 - 未対応の方言: ソースを解析せず、`unsupported-dialect`（重大度は error、範囲は方言を示す記述）だけを返す。`lint` は `dialect: null` と `syntaxValid: false`、`format` / `fix` は `ok: false` とする。`dialect` で対応方言を明示した場合は、その方言で解析する。
-- `format` は LF、CRLF、混在の入力を受け付ける。`changed` は元の入力と最終出力の比較で決め、改行コードだけの変更も含む。診断位置は正規化前の入力が基準。
+- `format` は LF、CRLF、単独の CR と、それらが混在する入力を受け付け、LF で出力する。`changed` は元の入力と最終出力の比較で決め、改行コードだけの変更も含む。診断位置は正規化前の入力が基準。
 - 例外は、不正なオプション、初期化の失敗、内部エラーに限定する。
 - `lint` / `format` / `fix` は対象・除外の設定を考慮しない。除外の判定結果は `resolveConfig` が返し、処理するかどうかは CLI と拡張機能が決める。
 
@@ -393,7 +382,6 @@ shfex check --dialect posix .  # auto | posix | bash。format も同様
 shfex format .
 shfex format --check .
 shfex format --diff .
-shfex format --line-ending lf script.sh   # preserve | lf。--diff / --check と併用可
 
 # 標準入力・標準出力
 cat script.sh | shfex check -
@@ -401,7 +389,7 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 ```
 
 - `format` は既定でファイルを書き換え、`--check` と `--diff` では書き換えない。標準入力の結果は標準出力に書き出す。書き換えたファイル（`--check` では差分があるファイル）のパスを標準出力に表示する。
-- `--line-ending` 省略時は設定ファイルと `.editorconfig` に従い、指定がなければ `preserve`。`lf` は引用文字列や heredoc のデータも変更しうるため、導入時は `--diff` での確認を推奨する。
+- スタイルを変えるオプションはない。改行コードの統一は引用文字列や heredoc のデータも変更しうるため、導入時は `--diff` での確認を推奨する。
 - `--stdin-filename` のパスをもとに設定ファイルを決定する。パスは作業ディレクトリからの相対パス（区切りは `/`）にして Engine の `filename` にも渡し、方言判定と `source` の解決に使う。
 - `check --fix -` は修正後のソースだけを標準出力に、残った診断を標準エラーに書き出す。
 - 標準入力の整形・修正に失敗した場合は、標準出力に何も書き出さず終了コード 2 を返す。
@@ -551,14 +539,15 @@ flowchart TD
 
 - Web Extension の制約を考慮し、Node.js 固有 API への依存を最小化する。main と browser のエントリーポイントを分け、違いは Worker の起動と通信だけにする。
 - Engine は再利用し、毎回初期化しない。重い処理は Worker に分離する。
-- Format Document と Format on Save は CLI と同じ改行設定を使い、改行コードだけの変更もエディターに反映する。
+- Format Document と Format on Save の結果は、エディターの `insertSpaces` と `tabSize` によらず CLI と同じにする。改行コードだけの変更もエディターに反映する。
+- 入力時のインデントと新しいファイルの改行コードも整形結果に合わせるため、`configurationDefaults` で `[shellscript]` の `editor.insertSpaces` を `false`、`files.eol` を `"\n"` にする。利用者がシェルスクリプト用に指定した設定は、これより優先される。タブの表示幅は `editor.tabSize` に従い、既定値を変えない。保存時の整形は有効にしない。
 - JS と Wasm GC の両方を VSIX に同梱する。
 - 開いた文書は、CLI でファイルを直接指定し `--force-exclude` を付けた場合と同じ規則で扱う。ただし、未対応の方言のファイルはエラーにせず対象外とする。VS Code では Fish や ksh なども shellscript になるため、名前からほかのシェルとわかるファイルも、方言の指定か `files.extendInclude` がなければ対象外とする。
 - ルールの診断のコードから、説明のページ（18章）へリンクする。ページはブラウザで開き、拡張機能自体は通信しない。
 - 設定ファイルの誤りは、対象の文書の診断として表示する。
 - Fix All は `safe` な修正だけを適用する。`unsafe` な修正は、動作が変わりうることを示して Quick Fix で提供する。
 - 抑制コメントは、挿入後に Lint をやり直して、実際に抑制できる位置だけを候補とする。
-- エディターは改行コードを文書ごとに 1 つしか持てない。LF と CRLF が混在するファイルは、開いた時点で統一されるため、結果が CLI と異なりうる。整形結果に CRLF が残る場合（抑制範囲など）は、文書全体を CRLF のままとする。
+- エディターは改行コードを文書ごとに 1 つしか持てない。改行コードが混在するファイルは、開いた時点で統一されるため、Lint の結果が CLI と異なりうる。Lint の修正後に CRLF が残る場合（一部を抑制した場合など）は、文書全体を CRLF のままとする。
 - ShellCheck、shfmt、MoonBit SDK のインストールや外部プロセスの起動を必要としない。
 - オフラインで動作可能とし、ワークスペースのコードを外部サービスへ送信しない。
 
@@ -724,7 +713,7 @@ if (backend) {
 - 基準環境は GitHub Actions の `ubuntu-latest`（x64）と、その時点の Node.js Active LTS とする。
 - 既定のバックエンドの release ビルドを使い、初期 Lint ルールをすべて有効にする。
 - Lint と Format は、構文解析を含む Warm Execution の p95 で判定する。
-- Format は、出力の再解析と等価性の判定（19章）を含めて、整形が必要な入力で計測する。`lf` は正規化後の再解析が加わるため、`preserve` と分けて記録する。
+- Format は、出力の再解析と等価性の判定（19章）を含めて、整形が必要な入力で計測する。
 - CLI は、新規プロセスの起動から終了までの p50 で判定する。
 - 共有ランナーは変動が大きいため、CI では前回比 20% 以上の悪化を警告として報告し、それだけでは失敗にしない。
 
@@ -918,11 +907,11 @@ printf '%s\n' "$`printf x`"
 
 ## 19. Formatter 仕様
 
-shfmt の既定スタイルを参考に、独自の選択肢は最小限とする。完全な出力互換は目標とせず、差異は文書化する。
+shfmt の既定スタイルを参考にした 1 つのスタイルだけを提供し、選択肢は設けない（1章）。完全な出力互換は目標とせず、差異は文書化する。
 
 ### 基本原則
 
-- 改行コードの扱いを決めた後、構文上の空白、改行、インデント、行継続、改行と等価な `;` だけを整形する。以下のスタイルより、内容の保持と改行コードの規則を優先する。
+- 改行コードを LF に統一した後、構文上の空白、改行、インデント、行継続、改行と等価な `;` だけを整形する。以下のスタイルより、内容の保持を優先する。
 - 引用符の追加、バッククォートの置換、`function` の除去などの書き換えは行わず、必要なものだけを Linter で扱う。
 - 構文エラーがあるファイルは変更しない。
 - 最大行幅は設けず自動で折り返さない。既存の改行位置は原則維持する。
@@ -931,7 +920,8 @@ shfmt の既定スタイルを参考に、独自の選択肢は最小限とす�
 
 | 項目 | 仕様 |
 | --- | --- |
-| インデント | 既定はタブ。スペースも選択可 |
+| インデント | タブ。表示幅は各自がエディターで変えられる |
+| 改行コード | LF |
 | `then` / `do` | `if ...; then`、`while ...; do` のように同じ行 |
 | 関数 | `name() {` とし、`{` は同じ行 |
 | `case` のパターン | `case` と同じ深さ。本体は 1 段下げる |
@@ -966,27 +956,19 @@ shfmt との主な違い：
 
 ### 内容を変更しない部分
 
-引用文字列、heredoc の本文と終端（`<<-` の先頭タブを含む）、コメントの本文、Shebang は原文を保持する。`lf` 指定時は次節の改行コードの正規化だけを許可する。
+引用文字列、heredoc の本文と終端（`<<-` の先頭タブを含む）、コメントの本文、Shebang は、次節の改行コードの正規化を除いて原文を保持する。
 
 ### 改行コード
 
-Lexer は LF と CRLF を改行として認識し、CST では区別して保持する。最初に原文を解析して構文と抑制範囲を確定する。両モードとも単独の CR は削除せず、`format` 抑制範囲は改行コードも含めて原文を保持する。
+CRLF のスクリプトは多くの環境で正しく動作しないため、整形結果は常に LF とする。方言の自動判定と構文解析の前に、入力全体の改行コードを LF に統一する。引用文字列、heredoc の本文と終端、行継続、`format` の抑制範囲にも同じ規則を適用する。
 
-#### `preserve`（既定）
+- LF の直前に連続する CR はすべて取り除き、それ以外の CR は 1 文字ずつ LF に置き換える。例えば（エスケープ表記）、`\r\n` と `\r\r\n` は `\n`、`a\r\rb` は `a\n\nb` になる。
+- 正規化後の入力を解析し、構文エラーがあれば原文を変更せず `ok: false` を返す。診断位置は原文を基準とする。
+- 抑制範囲と等価性は、正規化後の入力を基準に判定する。`# shfex-ignore format` の範囲は、正規化後の内容をそのまま出力する。
+- `# shfex-ignore-file format` が適用される場合は原文を返す。設定で除外したファイルと同じく、改行コードも変えない。
+- 単独の CR はコマンドの区切りになり、引用文字列や heredoc のデータも変わるため、正規化の前後で実行結果が等しいことは保証しない。CR をデータとして含める場合は、`printf '\r'` のように明示して書いてもらう（`docs/rules/SH014.md`）。
 
-- LF と CRLF が混在していても一律に変換しない。新しい改行には直前の改行コードを使い、なければ直後のもの、ファイルに改行がなければ LF を使う。
-- CRLF は LF と同じ改行として解析・整形する。CR を通常の文字と解釈した場合の等価性は判定しない（`if true; then\r\n` のように、多くの CRLF ファイルはその解釈では構文エラーになり、比較できないため）。
-- ただし、単純なコマンドだけのファイルは CRLF のままでも実行できることがある。Bash や dash は CR を直前の単語の一部として扱うため、結果が変わりうる次の箇所だけは原文を保持する。
-  - CRLF の直前にある空白。`echo hi >out \r\n`（エスケープ表記、以下同じ）の空白を削除すると、リダイレクト先が `out` から `out\r` に変わる。
-  - CRLF の直前にある `;`。`echo hi ;\r\n` から削除すると、出力に CR が加わる。
-  - `\` と CRLF による行継続。
-  - 末尾に改行がないファイルで、新しい改行が CRLF になる場合の末尾。改行を追加すると、最後のコマンドの引数に CR が加わる。
-- 保持した箇所は、上記のスタイルに合わなくても整形済みとみなす。CRLF による実行時の問題は SH014 で報告する。
-
-#### `lf`（明示指定）
-
-- 整形対象の `\r\n` を `\n` に正規化し、同じ方言で再解析してから整形する。新しい改行も LF。正規化後に構文エラーがあれば入力を変更せず `ok: false` を返す。
-- 引用文字列、heredoc の本文と終端、行継続も変換対象。実行結果が変わりうるため、正規化前後の意味が等しいことは保証しない。
+Lint と修正は正規化せずに解析する。Lexer は LF と CRLF を改行として認識し、CST では区別して保持する。
 
 #### SH014 との関係
 
@@ -995,13 +977,13 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
 | `check` | 既定で SH014 を報告 |
 | `check --fix` | 保持 |
 | `check --fix --unsafe-fixes` | 有効かつ抑制されていない SH014 の修正として LF に変換可 |
-| `format` | SH014 の有効・無効や抑制にかかわらず、解決した `lineEnding` に従う |
+| `format` | SH014 の有効・無効や抑制にかかわらず、LF に統一 |
 
-`format.lineEnding` は Lint の修正には適用しない。`preserve` で整形済みでも、`check` では SH014 が残りうる。
+整形せずに Lint だけを使う場合にも問題を知らせるため、SH014 は残す。
 
 ### 等価性の判定
 
-整形結果を返す前に毎回、本番環境でも実行する。比較の基準は、`preserve` では元の入力、`lf` では改行を正規化した直後の入力。出力が基準と完全に一致すれば、以下の判定は省略する。
+整形結果を返す前に毎回、本番環境でも実行する。比較の基準は、改行コードを正規化した直後の入力。出力が基準と完全に一致すれば、以下の判定は省略する。
 
 1. 出力を同じ方言で再解析し、構文エラーがないことを確認する。
 2. AST から位置情報と整形可能な空白を除き、同じコマンド区切りを表す改行と `;` を正規化して、木の構造と値を比較する。コマンドの境界、引数の区切り、引用と展開、リダイレクトの対象と順序を保持する。
@@ -1032,12 +1014,7 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
     "respectGitignore": true
   },
   "lint": { "ignore": ["SH015"] },
-  "format": {
-    "indentStyle": "space",
-    "indentWidth": 2,
-    "lineEnding": "lf",
-    "exclude": ["generated/**"]
-  },
+  "format": { "exclude": ["generated/**"] },
   "overrides": [
     {
       "includes": ["scripts/posix/**"],
@@ -1061,11 +1038,8 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
 | `lint.select` | すべてのルール | 有効にするルール ID |
 | `lint.ignore` | `[]` | 無効にするルール ID。`select` より優先 |
 | `lint.exclude` | `[]` | Lint だけから除外する対象 |
-| `format.indentStyle` | `"tab"` | `"tab"` または `"space"` |
-| `format.indentWidth` | `2` | スペースの場合のインデント幅 |
-| `format.lineEnding` | `"preserve"` | `"preserve"` は既存の改行コードを保持、`"lf"` は整形対象の CRLF を LF に変換 |
 | `format.exclude` | `[]` | Format だけから除外する対象 |
-| `overrides` | `[]` | `includes` に一致するファイルに適用する `dialect`、`lint`、`format` |
+| `overrides` | `[]` | `includes` に一致するファイルに適用する `dialect` と `lint` |
 
 ### 探索と継承
 
@@ -1082,11 +1056,7 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
 
 1. CLI オプション
 2. `shfex.json` / `shfex.jsonc`
-3. `.editorconfig`
-4. VS Code の `tabSize` / `insertSpaces`（拡張機能のみ）
-5. 既定値
-
-`.editorconfig` からは `indent_style`、`indent_size`、`tab_width`、`end_of_line` を読み取る。`end_of_line = lf`（例: `[*.{sh,bash}]` セクションに記述）は `format.lineEnding: "lf"` と同じ変換を有効にする。`end_of_line = crlf` と `cr` は初期リリースでは無視し、上位の指定がなければ `preserve` を使う。
+3. 既定値
 
 ### 実装の分担
 
@@ -1094,7 +1064,7 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
 
 両者は `resolveConfig`（8章）で連携する。
 
-1. Application Layer が設定ファイルと `.editorconfig` を探し、パスと内容を渡す。
+1. Application Layer が設定ファイルを探し、パスと内容を渡す。
 2. Core Layer は `extends` の参照先など不足するファイルがあれば `needs-files` を返す。Application Layer はそれを読み込み、再度呼び出す。
 3. Core Layer が継承、`overrides`、優先順位、glob を処理し、対象ファイルに適用する設定を返す。循環参照や不正な値、存在しない参照先は `error` とする。
 
@@ -1144,7 +1114,7 @@ run $(second)
 - 対象は必須、理由は任意（記述を推奨）。
 - 開始と終了は、同じ対象を指定し、同じブロック内に置く。
 - `else` や `case` の各パターンの直前など、コマンドが続かない位置には記述できない。
-- `format` の抑制範囲は、インデントを含めて原文のまま出力する。`format` は行末コメントでは指定できない。
+- `format` の抑制範囲は、改行コードを除き、インデントを含めて原文のまま出力する。`format` は行末コメントでは指定できない。
 - 抑制した診断は結果に含めず、自動修正も適用しない。
 - 構文エラーと `unsupported-dialect` は抑制できない。
 
@@ -1196,9 +1166,10 @@ Lexer、Parser、ロスレス CST / AST ビュー、CST からの元ソースの
 - CLI、JS API、Wasm API、VS Code Extension
 - 設定ファイルの探索、継承、優先順位
 - `resolveConfig` の `needs-files` による段階的な読み込み、循環参照、存在しない参照先
-- 改行設定の優先順位（CLI、`format.lineEnding`、EditorConfig、既定値）と未対応の `end_of_line` の扱い
-- 改行だけが異なる整形済み入力で、`lf` では `changed: true`、`format --check` / `--diff` は終了コード 1、`preserve` ではそれぞれ false と 0。両オプションで元ファイルは不変
-- VS Code で改行コードだけを変更した場合も、保存後の内容が同じ入力・設定の CLI 出力と一致
+- 削除した `format.indentStyle`、`format.indentWidth`、`format.lineEnding` と `--line-ending` がエラーになること
+- `.editorconfig`、`insertSpaces`、`tabSize` によって整形結果が変わらないこと
+- 改行だけが異なる整形済み入力で `changed: true`、`format --check` / `--diff` は終了コード 1 となり、元ファイルは不変
+- VS Code で改行コードだけを変更した場合も、保存後の内容が同じ入力・設定の CLI 出力と一致。新しいシェルスクリプトは、入力時のインデントがタブ、改行コードが LF になる
 - 対象ファイルの探索と除外、抑制コメント、標準入力・標準出力（`check --fix -` の成功時と失敗時の出力先を含む）
 - `--output-format json` の出力が9章の形式に従うこと
 - 終了コード（正常な探索で対象 0 件なら 0、存在しないパスだけの場合や正常なファイルと混在する場合は 2）
@@ -1214,13 +1185,13 @@ Windows / macOS / Linux、x64 / ARM64、Node.js / Bun / Deno、Chrome / Firefox 
 - 整形前後の等価性（19章の判定方法による）
 - コメント、heredoc、抑制範囲、エスケープされた行末空白の保持
 - 2 行の `echo one` と `echo two` を `echo one echo two` に結合した出力を等価性検証で拒否
-- LF、CRLF、混在、末尾改行なしの各入力を両モードで整形し、SH014 の有効・無効や抑制で結果が変わらないこと
-- `preserve` で安全なインデント変更を適用しつつ、19章で定めた CRLF 周辺の原文（直前の空白と `;`、行継続、改行のない末尾）を保持。テスト用スクリプトを Bash と dash で実行し、生成ファイル名と出力を整形前後で比較
+- LF、CRLF、単独の CR、LF の直前に連続する CR、混在、末尾改行なしの各入力で、整形結果に CR が残らないこと。引用文字列、heredoc、行継続、部分抑制を含む
+- テスト用スクリプトの改行コードを正規化したものと、整形結果を Bash と dash で実行し、生成ファイル名と出力を比較
+- ファイル全体の抑制と除外では、改行コードも変わらないこと
 - 等価性の判定が失敗した場合に、整形結果を返さず内部エラーになること
-- 引用文字列、heredoc、行継続に含まれる CRLF を `preserve` では保持、`lf` では LF に変換。単独の CR と `format` 抑制範囲は両モードで保持
-- `lf` で正規化後の入力と整形結果を比較し、診断位置は元の入力を指すこと
+- 正規化後に構文エラーがあれば原文を保持し、診断位置は元の入力を指すこと
 
-両モードとも、整形に成功した入力に同じ設定を再適用したとき、以下を満たすこと。
+整形に成功した入力を再び整形したとき、以下を満たすこと。
 
 ```text
 first = format(source, options)
@@ -1483,7 +1454,7 @@ OSS での検出結果と、既知の誤検出：
 | FFI のオーバーヘッド | 呼び出し回数とデータ変換を削減 |
 | シェル文法の複雑さ | 対応する方言を 1 つずつ増やし、Parser が字句モードを制御 |
 | 整形による意味の変化 | Golden Test と等価性検証 |
-| CRLF の扱いによる引数・ファイル名・出力の変化 | 既定では CRLF 周辺の危険な箇所の原文を保持し、LF への変換は明示指定に限定 |
+| CRLF の扱いによる引数・ファイル名・出力の変化 | 整形で LF に統一することと、CR をデータとして含める書き方を文書化し、`--diff` での確認を推奨。Lint の修正では `unsafe` とする |
 | 不完全なコードの解析失敗 | Error Recovery |
 | Extension Host のブロック | Worker への処理分離 |
 | パッケージサイズの増大 | 成果物サイズの継続計測 |
@@ -1547,7 +1518,6 @@ OSS での検出結果と、既知の誤検出：
 - Biome: <https://github.com/biomejs/biome>
 - Biome の設定: <https://biomejs.dev/guides/configure-biome/>
 - Biome の抑制コメント: <https://biomejs.dev/analyzer/suppressions/>
-- EditorConfig: <https://editorconfig.org/>
 
 ### npm / Node.js
 

@@ -5,7 +5,7 @@ import { check, format } from "./cli/commands.js";
 import { absolute } from "./cli/files.js";
 import { toEngine } from "./engine.js";
 import { loadCore, WasmUnsupportedError } from "./loader.js";
-import type { ConfigValues, Engine } from "./types.js";
+import type { Engine } from "./types.js";
 
 const USAGE = `Usage:
   shfex check [options] [path]...    Lint files
@@ -22,7 +22,6 @@ Options for check:
 Options for format:
   --check                       List files that would change, without writing them
   --diff                        Print the changes, without writing them
-  --line-ending <preserve|lf>   Keep CRLF, or convert it to LF
 
 Common options:
   --config <path>               Use this configuration file for all files
@@ -49,7 +48,7 @@ const COMMON = {
   help: FLAG,
 } as const;
 const CHECK = { ...COMMON, fix: FLAG, "unsafe-fixes": FLAG, "output-format": VALUE } as const;
-const FORMAT = { ...COMMON, check: FLAG, diff: FLAG, "line-ending": VALUE } as const;
+const FORMAT = { ...COMMON, check: FLAG, diff: FLAG } as const;
 
 function choice<const T extends string>(
   name: string,
@@ -62,7 +61,7 @@ function choice<const T extends string>(
 
 type CommonValues = ReturnType<typeof parseArgs<{ options: typeof COMMON }>>["values"];
 
-function commonOptions(values: CommonValues, positionals: string[], format?: ConfigValues["format"]) {
+function commonOptions(values: CommonValues, positionals: string[]) {
   const paths = positionals.length > 0 ? positionals : ["."];
   const stdinFilename = values["stdin-filename"];
   if (paths.includes("-") && paths.length > 1) {
@@ -76,7 +75,7 @@ function commonOptions(values: CommonValues, positionals: string[], format?: Con
     stdinFilename,
     configPath: values.config === undefined ? undefined : absolute(values.config),
     forceExclude: values["force-exclude"],
-    overrides: { dialect: choice("dialect", values.dialect, ["auto", "posix", "bash", "bats", "zsh"]), format },
+    overrides: { dialect: choice("dialect", values.dialect, ["auto", "posix", "bash", "bats", "zsh"]) },
   };
 }
 
@@ -103,8 +102,7 @@ async function runCheck(args: string[]): Promise<number> {
 async function runFormat(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args, options: FORMAT, allowPositionals: true });
   if (values.help) return usage();
-  const lineEnding = choice("line-ending", values["line-ending"], ["preserve", "lf"]);
-  const options = commonOptions(values, positionals, { lineEnding });
+  const options = commonOptions(values, positionals);
   const { check, diff } = values;
   return format(await loadEngine(values.backend), { ...options, check, diff });
 }

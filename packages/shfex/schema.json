@@ -54,9 +54,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "indentStyle": { "$ref": "#/definitions/indentStyle" },
-        "indentWidth": { "$ref": "#/definitions/indentWidth" },
-        "lineEnding": { "$ref": "#/definitions/lineEnding" },
         "exclude": {
           "description": "Files to exclude from formatting only.",
           "allOf": [{ "$ref": "#/definitions/globs" }]
@@ -83,16 +80,6 @@
             "properties": {
               "select": { "$ref": "#/definitions/select" },
               "ignore": { "$ref": "#/definitions/ignore" }
-            }
-          },
-          "format": {
-            "description": "Formatter settings.",
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "indentStyle": { "$ref": "#/definitions/indentStyle" },
-              "indentWidth": { "$ref": "#/definitions/indentWidth" },
-              "lineEnding": { "$ref": "#/definitions/lineEnding" }
             }
           }
         }
@@ -127,23 +114,6 @@
           "SH017", "SH018", "SH019", "SH020", "SH021", "SH022"
         ]
       }
-    },
-    "indentStyle": {
-      "description": "Indentation character.",
-      "enum": ["tab", "space"],
-      "default": "tab"
-    },
-    "indentWidth": {
-      "description": "Number of spaces per level when `indentStyle` is `space`.",
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 2147483647,
-      "default": 2
-    },
-    "lineEnding": {
-      "description": "`preserve` keeps CRLF. `lf` converts it to LF, including inside quoted strings and here-documents.",
-      "enum": ["preserve", "lf"],
-      "default": "preserve"
     }
   }
 }

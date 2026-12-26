@@ -30,15 +30,13 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
 
   test("formats sources", () => {
     const source = "{\r\necho  'é 日本語 😀'  \ud800\r\n}\r\n";
+    const output = "{\n\techo 'é 日本語 😀' \ud800\n}\n";
     expect(engine.format(source)).toEqual({
       ok: true,
-      output: "{\r\n\techo 'é 日本語 😀' \ud800\r\n}\r\n",
+      output,
       changed: true,
     });
-    const options = { indentStyle: "space", indentWidth: 4, lineEnding: "lf" } as const;
-    const output = "{\n    echo 'é 日本語 😀' \ud800\n}\n";
-    expect(engine.format(source, options)).toEqual({ ok: true, output, changed: true });
-    expect(engine.format(output, options)).toEqual({ ok: true, output, changed: false });
+    expect(engine.format(output)).toEqual({ ok: true, output, changed: false });
   });
 
   test("applies fixes and reports the remaining diagnostics", () => {
@@ -140,7 +138,7 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
   test("resolves the configuration", () => {
     expect(engine.resolveConfig({ target: "/a.sh", files: {} })).toMatchObject({
       status: "resolved",
-      config: { dialect: "auto", format: { indentStyle: "tab", lineEnding: "preserve" } },
+      config: { dialect: "auto" },
     });
     const files = { "/shfex.json": '{ "extends": "./base.json" }' };
     const request = { target: "/a.sh", configPath: "/shfex.json" };
@@ -198,8 +196,6 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
     ["filename", (e) => e.lint("", { filename: 42 }), "filename must be a string"],
     ["rules", (e) => e.lint("", { rules: { select: 2 } }), "rules.select must be"],
     ["unknown rule", (e) => e.fix("", { rules: { ignore: ["SH999"] } }), "unknown rule"],
-    ["lineEnding", (e) => e.format("", { lineEnding: "crlf" }), "lineEnding must be"],
-    ["indentWidth", (e) => e.format("", { indentWidth: NaN }), "indentWidth must be"],
     ["unsafeFixes", (e) => e.fix("", { unsafeFixes: "false" }), "unsafeFixes must be a boolean"],
     ["sources", (e) => e.lint("", { sources: { a: 1 } }), 'sources["a"] must be a string or null'],
     ["missing files", (e) => e.resolveConfig({ target: "/a.sh" }), "files must be an object"],
@@ -218,13 +214,15 @@ test("backends return the same results", () => {
       ...zshCases.map((source) => `# shellcheck shell=zsh\n${source}`),
       "a $b `c`; fi",
       "cd  a\r\nread b # shfex-ignore SH006\r\n",
+      "a\r\r\nb 'c\r' \\\r\n d\r",
+      "a\r\r\nb; fi\r",
       "#!/bin/ksh",
       "#!/bin/zsh\nif [[ $a == b ]] { echo ${(f)a} $(b) }",
     ].map((source) => [
       engine.lint(source),
       engine.lint(source, { dialect: "bats", filename: "a", sources: { "x.sh": source } }),
       engine.format(source),
-      engine.format(source, { lineEnding: "lf", dialect: "posix" }),
+      engine.format(source, { dialect: "posix" }),
       engine.fix(source),
       engine.fix(source, { unsafeFixes: true }),
     ]);

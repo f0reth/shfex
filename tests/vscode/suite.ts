@@ -118,7 +118,7 @@ const tests: Record<string, () => Promise<void>> = {
       ["a\nb\nc\n", "a\nx\nc\n", [1, 0, 1, 1, "x"]],
       ["a\n\nb\n", "a\nb\n", [1, 0, 2, 0, ""]],
       ["a\r\nb\r\n", "a\r\n\r\nb\r\n", [1, 0, 1, 0, "\r\n"]],
-      // 抑制範囲だけに CRLF が残る出力。
+      // 一部の CRLF が残る、Lint の修正。
       ["a \r\nb\r\n", "a\nb\r\n", [0, 1, 0, 2, ""]],
       // 前半か後半だけが同じサロゲートペア。
       ["x😀y", "x😁y", [0, 1, 0, 3, "😁"]],
@@ -213,7 +213,7 @@ const tests: Record<string, () => Promise<void>> = {
     }
   },
 
-  async "format on save uses the indentation of the editor"() {
+  async "format on save does not depend on the indentation of the editor"() {
     const document = await open("defaults/on-save.sh");
     await set("editor", "formatOnSave", true);
     try {
@@ -222,9 +222,29 @@ const tests: Record<string, () => Promise<void>> = {
       edit.insert(document.uri, new vscode.Position(document.lineCount, 0), "echo end\n");
       await vscode.workspace.applyEdit(edit);
       await document.save();
-      equal((await read("defaults/on-save.sh")).includes('\n      echo $name'), true, document.getText());
+      equal((await read("defaults/on-save.sh")).includes("\n\techo $name"), true, document.getText());
     } finally {
       await set("editor", "formatOnSave", undefined);
+    }
+  },
+
+  async "new scripts use tabs and LF"() {
+    // 言語を限定しない設定より、拡張機能の既定値を優先する。
+    await set("editor", "insertSpaces", true);
+    await set("files", "eol", "\r\n");
+    try {
+      const untitled = await vscode.workspace.openTextDocument({ language: "shellscript" });
+      for (const document of [untitled, await open("defaults/empty.sh")]) {
+        const editor = await vscode.window.showTextDocument(document);
+        await eventually(() => equal(editor.options.insertSpaces, false, `${document.uri}: insertSpaces`));
+        await command(document, "tab", undefined, () => equal(document.getText().startsWith("\t"), true, "tab"));
+        await editor.edit((edit) => edit.insert(new vscode.Position(0, 0), "a\n"));
+        equal(document.eol, vscode.EndOfLine.LF, `${document.uri}: eol`);
+      }
+    } finally {
+      await set("editor", "insertSpaces", undefined);
+      await set("files", "eol", undefined);
+      await vscode.commands.executeCommand("workbench.action.files.revert");
     }
   },
 

@@ -126,13 +126,10 @@ const toBash = (source) =>
  * @param {import("shfex").ResolvedDialect} dialect
  */
 function checkTransforms(source, dialect) {
-  for (const lineEnding of /** @type {const} */ (["preserve", "lf"])) {
-    const options = { dialect, lineEnding };
-    const first = engine.format(source, options);
-    if (!first.ok) throw new Error("format failed");
-    const second = engine.format(first.output, options);
-    if (!second.ok || second.changed) throw new Error("format is not idempotent");
-  }
+  const first = engine.format(source, { dialect });
+  if (!first.ok) throw new Error("format failed");
+  const second = engine.format(first.output, { dialect });
+  if (!second.ok || second.changed) throw new Error("format is not idempotent");
   for (const unsafeFixes of [false, true]) {
     if (!engine.fix(source, { dialect, unsafeFixes }).ok) throw new Error("fix failed");
   }

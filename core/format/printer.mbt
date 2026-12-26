@@ -43,8 +43,6 @@ priv struct Pending {
 priv struct Printer {
   source : String
   dialect : @syntax.Dialect
-  indent_unit : String
-  converts_to_lf : Bool
   root : @syntax.Node
   heredocs : Map[Int32, @syntax.Node]
   output : StringBuilder
@@ -63,7 +61,7 @@ priv struct Printer {
 }
 
 ///|
-fn Printer::new(document : Document, options : Options) -> Printer {
+fn Printer::new(document : Document, dialect : @syntax.Dialect) -> Printer {
   let { source, parsed, suppressions, } = document
   let trivia = []
   collect_trivia(parsed.root, suppressions.raw_regions, trivia)
@@ -84,9 +82,7 @@ fn Printer::new(document : Document, options : Options) -> Printer {
   })
   {
     source,
-    dialect: options.dialect,
-    indent_unit: options.indent,
-    converts_to_lf: options.converts_to_lf,
+    dialect,
     root: parsed.root,
     heredocs: parsed.heredocs,
     output: StringBuilder(),
@@ -254,43 +250,8 @@ fn Printer::token(self : Printer, token : @syntax.Token) -> Unit {
 ///|
 fn Printer::write_indent(self : Printer, indent : Int32) -> Unit {
   for _ in 0..<indent {
-    self.output.write_string(self.indent_unit)
+    self.output.write_char('\t')
   }
-}
-
-///|
-/// `offset` に加える改行。直前の改行コードに合わせ、なければ直後のものに合わせる。
-fn Printer::new_line_ending(self : Printer, offset : Int32) -> String {
-  // 単独の CR の直後に LF を加えると、CR が改行の一部になる。
-  guard !self.is_after_cr() else { return "\r\n" }
-  guard !self.converts_to_lf else { return "\n" }
-  let newline = match self.source[:offset].rev_find("\n") {
-    Some(newline) => newline
-    None =>
-      match self.source[offset:].find("\n") {
-        Some(length) => offset + length
-        None => return "\n"
-      }
-  }
-  if newline > 0 && self.source[newline - 1] == '\r' {
-    "\r\n"
-  } else {
-    "\n"
-  }
-}
-
-///|
-/// 最後に出力した要素が、単独の CR で終わる。
-fn Printer::is_after_cr(self : Printer) -> Bool {
-  self.last_end > 0 && self.source[self.last_end - 1] == '\r'
-}
-
-///|
-fn has_crlf_continuation(source : String, items : ArrayView[Trivia]) -> Bool {
-  items.any(item => {
-    item is Token({ kind: LineContinuation, .. } as token) &&
-    token.text(source).has_suffix("\r\n")
-  })
 }
 
 ///|
@@ -308,20 +269,11 @@ fn is_glued(items : ArrayView[Trivia]) -> Bool {
 
 ///|
 /// 元の改行を出力する。連続する空行は 1 行にまとめる。
-///
-/// CRLF の CR を直前の単語の一部とみなすシェルで結果が変わらないよう、CRLF の直前の
-/// 空白と `;`、CRLF による行継続は原文を保持する。
 fn Printer::newlines(self : Printer, newlines : Array[@syntax.Token]) -> Unit {
   let limit = if self.output.is_empty() { 1 } else { 2 }
   for i, newline in newlines {
     if i < limit {
-      let before = self.source[self.last_end:newline.start]
-      if newline.end - newline.start == 2 ||
-        before.contains("\r\n") ||
-        self.is_after_cr() {
-        self.output.write_view(before)
-      }
-      self.output.write_view(newline.text(self.source))
+      self.output.write_char('\n')
     }
     self.last_end = newline.end
   }
@@ -360,9 +312,7 @@ fn Printer::gap(
     self.output.write_view(self.source[self.last_end:next])
     return true
   }
-  if has_crlf_continuation(self.source, items) {
-    self.raw_continuations(items)
-  } else if has_continuation(items) && !(break_ is Join) {
+  if has_continuation(items) && !(break_ is Join) {
     self.output.write_view(glue.trim_end(chars=" "))
     self.output.write_string(" \\\n")
   } else {
@@ -371,21 +321,6 @@ fn Printer::gap(
   }
   self.write_indent(indent)
   true
-}
-
-///|
-/// 最後の行継続までの原文を出力する。
-fn Printer::raw_continuations(
-  self : Printer,
-  items : ArrayView[Trivia],
-) -> Unit {
-  let mut end = self.last_end
-  for item in items {
-    if item is Token({ kind: LineContinuation, end: last, .. }) {
-      end = last
-    }
-  }
-  self.output.write_view(self.source[self.last_end:end])
 }
 
 ///|
@@ -404,7 +339,7 @@ fn Printer::lines(
     self.output.write_string(glue)
     return
   } else {
-    self.output.write_string(self.new_line_ending(next))
+    self.output.write_char('\n')
   }
   self.write_indent(indent)
 }
@@ -453,8 +388,6 @@ fn Printer::print(self : Printer) -> String {
     newlines.truncate(1)
     if !newlines.is_empty() {
       self.newlines(newlines)
-    } else if has_crlf_continuation(self.source, items) {
-      self.raw_continuations(items)
     } else if self.can_append_newline() {
       self.output.write_string("\n")
     }
@@ -479,13 +412,5 @@ fn Printer::can_append_newline(self : Printer) -> Bool {
   // 末尾の `\` は文字だが、改行を加えると行継続になる。
   let is_backslash = last is Some({ kind: Literal, .. } as token) &&
     token.text(self.source).has_suffix("\\")
-  // 新しい改行は直前の改行に合わせる。CRLF を加えると、CR が最後の引数の一部になりうる。
-  let output = self.output.to_string()
-  let is_crlf = output.rev_find("\n") is Some(newline) &&
-    newline > 0 &&
-    output[newline - 1] == '\r'
-  !is_in_heredoc &&
-  !is_backslash &&
-  !self.is_after_cr() &&
-  (!is_crlf || self.converts_to_lf)
+  !is_in_heredoc && !is_backslash
 }

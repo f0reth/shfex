@@ -320,7 +320,6 @@ fn Printer::chain(self : Printer, node : @syntax.Node, inner : Int32) -> Unit {
         // `\\` の後の行頭にある演算子を、前の行の末尾に移す。
         let moves = has_continuation(items) &&
           !is_glued(items) &&
-          !has_crlf_continuation(self.source, items) &&
           !self.is_heredoc_pending(operator.start) &&
           !self.is_pinned(operator.start)
         if self.gap(
@@ -341,10 +340,7 @@ fn Printer::chain(self : Printer, node : @syntax.Node, inner : Int32) -> Unit {
       Node(command) => {
         if i > 0 {
           let items = self.upcoming(command.start)
-          if break_ is Keep &&
-            has_continuation(items) &&
-            !is_glued(items) &&
-            !has_crlf_continuation(self.source, items) {
+          if break_ is Keep && has_continuation(items) && !is_glued(items) {
             break_ = Split
           }
           // 演算子の後のコメントも、続きの行と同じ深さにする。

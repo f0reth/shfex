@@ -11,19 +11,14 @@ export class Formatter implements vscode.DocumentFormattingEditProvider {
     private readonly settings: SettingsLoader,
   ) {}
 
-  async provideDocumentFormattingEdits(
-    document: vscode.TextDocument,
-    { tabSize, insertSpaces }: vscode.FormattingOptions,
-  ): Promise<vscode.TextEdit[]> {
+  /** スタイルは 1 つだけなので、エディターのインデントの設定は使わない。 */
+  async provideDocumentFormattingEdits(document: vscode.TextDocument): Promise<vscode.TextEdit[]> {
     if (!isSupported(document)) return [];
     const source = document.getText();
     try {
-      const config = await this.settings.get(document, "format", {
-        format: { indentStyle: insertSpaces ? "space" : "tab", indentWidth: tabSize },
-      });
+      const config = await this.settings.get(document, "format");
       if (!config) return [];
       const result = await this.client.call("format", source, {
-        ...config.format,
         dialect: config.dialect,
         filename: document.uri.path,
       });

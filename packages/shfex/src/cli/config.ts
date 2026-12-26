@@ -1,4 +1,4 @@
-// 設定ファイルと `.editorconfig` の探索と読み込み。解釈はコアの `resolveConfig` が担う。
+// 設定ファイルの探索と読み込み。解釈はコアの `resolveConfig` が担う。
 import { statSync } from "node:fs";
 import type { ConfigValues, Engine, ResolvedConfig } from "../types.js";
 import { FileError, parent, readText } from "./files.js";
@@ -9,8 +9,6 @@ interface Located {
   configPath?: string;
   /** 最も近いディレクトリに、設定ファイルが 2 つある。 */
   isAmbiguous?: boolean;
-  /** 近い順。 */
-  editorConfigPaths: string[];
   /** コアが必要とした内容。 */
   files: Record<string, string | null>;
 }
@@ -38,14 +36,9 @@ export class ConfigLoader {
       this.configPath === undefined
         ? ["shfex.json", "shfex.jsonc"].map((name) => `${directory}/${name}`).filter(isFile)
         : [this.configPath];
-    const editorConfig = `${directory}/.editorconfig`;
     const located: Located = {
       configPath: configs[0] ?? outer.configPath,
       isAmbiguous: configs.length > 0 ? configs.length > 1 : outer.isAmbiguous,
-      editorConfigPaths: [
-        ...(isFile(editorConfig) ? [editorConfig] : []),
-        ...(outer.editorConfigPaths ?? []),
-      ],
       files: {},
     };
     this.#located.set(directory, located);

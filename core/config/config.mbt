@@ -6,11 +6,9 @@
 pub(all) struct Request {
   target : String
   config_path : String?
-  editor_config_paths : Array[String]
   /// 読み込み済みの内容。存在しないファイルは None。
   files : Map[String, String?]
   overrides : Values
-  editor_defaults : Values
 }
 
 ///|
@@ -19,9 +17,6 @@ pub(all) struct Resolved {
   dialect : String
   select : Array[String]?
   ignore : Array[String]?
-  indent_style : String
-  indent_width : Int32
-  line_ending : String
   is_included : Bool
   is_lint_excluded : Bool
   is_format_excluded : Bool
@@ -109,9 +104,6 @@ fn section(
 }
 
 ///|
-let format_keys : Array[String] = ["indentStyle", "indentWidth", "lineEnding"]
-
-///|
 /// 設定ファイルの内容と、`extends` に書かれたパス。
 fn decode_config(
   directory : String,
@@ -132,7 +124,7 @@ fn decode_config(
     "extendInclude", "exclude", "respectGitignore",
   ])
   let lint = section(fields, "", "lint", ["select", "ignore", "exclude"])
-  let format = section(fields, "", "format", [..format_keys, "exclude"])
+  let format = section(fields, "", "format", ["exclude"])
   let overrides = optional(fields, "", "overrides", (value, path) => {
     guard value is Array(items) else {
       raise InvalidInput("\{path} must be an array")
@@ -142,9 +134,8 @@ fn decode_config(
       let prefix = "\{path}[\{i}]"
       let fields = object(item, prefix)
       let prefix = "\{prefix}."
-      check_keys(fields, prefix, ["includes", "dialect", "lint", "format"])
+      check_keys(fields, prefix, ["includes", "dialect", "lint"])
       ignore(section(fields, prefix, "lint", ["select", "ignore"]))
-      ignore(section(fields, prefix, "format", format_keys))
       guard optional(fields, prefix, "includes", globs) is Some(includes) else {
         raise InvalidInput("\{prefix}includes is required")
       }
@@ -226,24 +217,6 @@ fn Loader::load(self : Loader, path : String, chain : Array[String]) -> Config {
 }
 
 ///|
-/// 対象に近い順の `.editorconfig`。`root = true` より遠いものは使わない。
-fn Loader::load_editor_configs(
-  self : Loader,
-  paths : Array[String],
-) -> Array[EditorConfig] {
-  let configs = []
-  for path in paths {
-    guard self.read(path, () => ()) is Some(text) else { continue }
-    let config = EditorConfig::parse(path, text)
-    configs.push(config)
-    if config.is_root {
-      break
-    }
-  }
-  configs
-}
-
-///|
 pub fn resolve(request : Request) -> Resolution {
   let { target, .. } = request
   let loader = {
@@ -256,7 +229,6 @@ pub fn resolve(request : Request) -> Resolution {
     Some(path) => loader.load(path, [])
     None => empty_config
   }
-  let editor_configs = loader.load_editor_configs(request.editor_config_paths)
   if !loader.errors.is_empty() {
     return Failed(loader.errors)
   }
@@ -269,10 +241,7 @@ pub fn resolve(request : Request) -> Resolution {
       values = entry.1.or(values)
     }
   }
-  let values = request.overrides
-    .or(values)
-    .or(editor_values(editor_configs, target))
-    .or(request.editor_defaults)
+  let values = request.overrides.or(values)
   let matches = (globs : Globs?) => {
     globs is Some(globs) && globs.matches(target)
   }
@@ -281,9 +250,6 @@ pub fn resolve(request : Request) -> Resolution {
     dialect: values.dialect.unwrap_or("auto"),
     select: values.select,
     ignore: values.ignore,
-    indent_style: values.indent_style.unwrap_or("tab"),
-    indent_width: values.indent_width.unwrap_or(2),
-    line_ending: values.line_ending.unwrap_or("preserve"),
     is_included: matches(config.extend_include),
     is_lint_excluded: is_excluded || matches(config.lint_exclude),
     is_format_excluded: is_excluded || matches(config.format_exclude),

@@ -114,16 +114,16 @@ async function work(seed, seconds) {
             throw new Error("lint disagrees with the parser");
           }
         }
-        for (const lineEnding of /** @type {const} */ (["preserve", "lf"])) {
-          // 整形で意味が変わると、内部エラーの例外になる。
-          const options = { dialect, lineEnding };
-          const first = /** @type {import("shfex").FormatResult} */ (
-            timed(() => engine.format(source, options))
-          );
-          if (!first.ok) continue;
-          const second = engine.format(first.output, options);
+        // 整形で意味が変わると、内部エラーの例外になる。
+        const first = /** @type {import("shfex").FormatResult} */ (
+          timed(() => engine.format(source, { dialect }))
+        );
+        if (first.ok) {
+          // ファイル全体の整形が抑制されていれば、改行コードも変わらない。
+          if (first.output.includes("\r") && first.changed) throw new Error("formatting left a CR");
+          const second = engine.format(first.output, { dialect });
           if (!second.ok || second.output !== first.output || second.changed) {
-            throw new Error(`formatting is not idempotent with ${lineEnding}`);
+            throw new Error("formatting is not idempotent");
           }
         }
         for (const unsafeFixes of [false, true]) {

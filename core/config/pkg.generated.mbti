@@ -18,8 +18,6 @@ pub fn resolve(Request) -> Resolution
 
 pub fn string(@json.Json, String) -> String raise InvalidInput
 
-pub fn strings(@json.Json, String) -> Array[String] raise InvalidInput
-
 pub fn to_json_text(@json.Json) -> String
 
 // Errors
@@ -36,10 +34,8 @@ pub(all) struct ConfigError {
 pub(all) struct Request {
   target : String
   config_path : String?
-  editor_config_paths : Array[String]
   files : Map[String, String?]
   overrides : Values
-  editor_defaults : Values
 }
 
 pub(all) enum Resolution {
@@ -52,9 +48,6 @@ pub(all) struct Resolved {
   dialect : String
   select : Array[String]?
   ignore : Array[String]?
-  indent_style : String
-  indent_width : Int32
-  line_ending : String
   is_included : Bool
   is_lint_excluded : Bool
   is_format_excluded : Bool
@@ -65,13 +58,9 @@ pub(all) struct Values {
   dialect : String?
   select : Array[String]?
   ignore : Array[String]?
-  indent_style : String?
-  indent_width : Int32?
-  line_ending : String?
 }
 pub fn Values::empty() -> Self
 pub fn Values::from_json(Map[String, @json.Json], String) -> Self raise InvalidInput
-pub fn Values::with_format(Self, Map[String, @json.Json], String) -> Self raise InvalidInput
 pub fn Values::with_rules(Self, Map[String, @json.Json], String) -> Self raise InvalidInput
 
 // Type aliases

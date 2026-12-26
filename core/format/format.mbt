@@ -1,13 +1,51 @@
 ///|
 /// Formatter（19章）。CST を走査して構文上の空白だけを書き直し、最後に等価性を確認する。
+/// スタイルは 1 つだけで、インデントはタブ、改行は LF とする。
 
 ///|
-pub(all) struct Options {
-  dialect : @syntax.Dialect
-  /// 1 段分のインデント。
-  indent : String
-  /// CRLF を LF に変換する。false なら既存の改行コードを保持する。
-  converts_to_lf : Bool
+/// 改行コードを LF に統一したソース。
+pub struct Normalized {
+  source : String
+  /// 除いた CR の、変換後の位置。
+  priv removed : Array[Int32]
+}
+
+///|
+/// LF の直前に連続する CR を除き、それ以外の CR を 1 文字ずつ LF に置き換える。
+pub fn convert_to_lf(source : String) -> Normalized {
+  let removed = []
+  guard source.contains("\r") else { return { source, removed, } }
+  let output = StringBuilder()
+  let mut copied = 0
+  let mut i = 0
+  while i < source.length() {
+    guard source[i] == '\r' else {
+      i += 1
+      continue
+    }
+    output.write_view(source[copied:i])
+    let start = i
+    while i < source.length() && source[i] == '\r' {
+      i += 1
+    }
+    let is_before_lf = i < source.length() && source[i] == '\n'
+    for cr in start..<i {
+      if is_before_lf {
+        removed.push(cr - removed.length())
+      } else {
+        output.write_char('\n')
+      }
+    }
+    copied = i
+  }
+  output.write_view(source[copied:])
+  { source: output.to_string(), removed, }
+}
+
+///|
+/// 変換後の位置に対応する、元のソースの位置。
+pub fn Normalized::original(self : Normalized, offset : Int32) -> Int32 {
+  offset + self.removed.iter().filter(position => position < offset).count()
 }
 
 ///|
@@ -24,73 +62,16 @@ fn Document::new(source : String, parsed : @parser.Parsed) -> Document {
 }
 
 ///|
-/// 改行を LF に変換した後に見つかった構文エラー。位置は元の入力のもの。
-pub(all) suberror ConversionError {
-  ConversionError(Array[@parser.SyntaxError])
-}
-
-///|
-/// `parsed` は `source` の解析結果で、構文エラーを含まない。
+/// `source` は改行コードを LF に統一したもので、`parsed` はその解析結果。構文エラーを含まない。
+/// ファイル全体の整形が抑制されていれば None。
 pub fn format(
   source : String,
   parsed : @parser.Parsed,
-  options : Options,
-) -> String raise {
-  let document = Document::new(source, parsed)
-  guard !document.suppressions.is_raw_file else { return source }
-  let document = if options.converts_to_lf && source.contains("\r\n") {
-    document.convert_to_lf(options.dialect)
-  } else {
-    document
-  }
-  let output = Printer::new(document, options).print()
-  verify(document, output, options.dialect)
-  output
-}
-
-///|
-/// 整形の抑制範囲を除いて CRLF を LF に変換し、解析し直す。
-fn Document::convert_to_lf(
-  self : Document,
   dialect : @syntax.Dialect,
-) -> Document raise ConversionError {
-  let { source, suppressions, .. } = self
-  let output = StringBuilder()
-  // 除いた CR の、変換後の位置。
-  let removed = []
-  let mut copied = 0
-  let mut region = 0
-  for i in 1..<source.length() {
-    guard source[i] == '\n' && source[i - 1] == '\r' else { continue }
-    // 直前にある単独の CR が、新しい LF と結合して CRLF になる。
-    guard i < 2 || source[i - 2] != '\r' else { continue }
-    while region < suppressions.raw_regions.length() &&
-          suppressions.raw_regions[region].1 < i - 1 {
-      region += 1
-    }
-    // 範囲の最後の行の改行も保持する。
-    if suppressions.raw_regions.get(region) is Some((start, _)) &&
-      start <= i - 1 {
-      continue
-    }
-    output.write_view(source[copied:i - 1])
-    copied = i
-    removed.push(i - 1 - removed.length())
-  }
-  output.write_view(source[copied:])
-  let converted = output.to_string()
-  let parsed = @parser.parse(converted, dialect)
-  if !parsed.errors.is_empty() {
-    let original = offset => {
-      offset + removed.iter().filter(position => position < offset).count()
-    }
-    raise ConversionError(
-      parsed.errors.map(error => {
-        ..error,
-        start: original(error.start),
-        end: original(error.end),
-      }),
-    )
-  }
-  Document::new(converted, parsed)
+) -> String? raise {
+  let document = Document::new(source, parsed)
+  guard !document.suppressions.is_raw_file else { return None }
+  let output = Printer::new(document, dialect).print()
+  verify(document, output, dialect)
+  Some(output)
 }

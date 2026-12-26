@@ -7,19 +7,18 @@ import {
 }
 
 // Values
-pub fn format(String, @parser.Parsed, Options) -> String raise
+pub fn convert_to_lf(String) -> Normalized
+
+pub fn format(String, @parser.Parsed, @syntax.Dialect) -> String? raise
 
 // Errors
-pub(all) suberror ConversionError {
-  ConversionError(Array[@parser.SyntaxError])
-}
 
 // Types and methods
-pub(all) struct Options {
-  dialect : @syntax.Dialect
-  indent : String
-  converts_to_lf : Bool
+pub struct Normalized {
+  source : String
+  // private fields
 }
+pub fn Normalized::original(Self, Int32) -> Int32
 
 // Type aliases
 

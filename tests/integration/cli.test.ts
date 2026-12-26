@@ -232,25 +232,36 @@ describe("format", () => {
     expect(read("b.sh")).toBe(FORMATTED);
   });
 
-  test("line endings: CLI, format.lineEnding, EditorConfig, then the default", () => {
-    const source = "#!/bin/sh\r\necho hi\r\n";
-    write({ "a.sh": source });
-    const status = (...args: string[]) => run(["format", "--check", ...args]).status;
-    expect(status()).toBe(0);
-    expect(status("--line-ending", "lf")).toBe(1);
-    expect(run(["format", "--diff", "--line-ending", "lf"]).status).toBe(1);
-
-    write({ ".editorconfig": "root = true\n[*]\nend_of_line = crlf\n" });
-    expect(status()).toBe(0);
-    write({ ".editorconfig": "root = true\n[*.{sh,bash}]\nend_of_line = lf\n" });
-    expect(status()).toBe(1);
-    write({ "shfex.json": '{ "format": { "lineEnding": "preserve" } }' });
-    expect(status()).toBe(0);
-    expect(status("--line-ending", "lf")).toBe(1);
+  test("CRLF is converted to LF, except for excluded and suppressed files", () => {
+    const source = "#!/bin/sh\r\necho hi\r\r\necho 'a\rb'\r\n";
+    const suppressed = `# shfex-ignore-file format\r\n${source}`;
+    write({ "a.sh": source, "b.sh": source, "c.sh": suppressed });
+    write({ "shfex.json": '{ "format": { "exclude": ["b.sh"] } }' });
+    expect(run(["format", "--check"])).toMatchObject({ status: 1, stdout: "a.sh\n" });
+    expect(run(["format", "--diff"]).status).toBe(1);
     expect(read("a.sh")).toBe(source);
+    run(["format"]);
+    expect(read("a.sh")).toBe("#!/bin/sh\necho hi\necho 'a\nb'\n");
+    expect(read("b.sh")).toBe(source);
+    expect(read("c.sh")).toBe(suppressed);
+    expect(run(["format", "--check"]).status).toBe(0);
+  });
 
-    run(["format", "--line-ending", "lf"]);
-    expect(read("a.sh")).toBe("#!/bin/sh\necho hi\n");
+  test(".editorconfig does not change the style", () => {
+    write({
+      "a.sh": "{\r\na\r\n}\r\n",
+      ".editorconfig": "root = true\n[*]\nindent_style = space\nindent_size = 4\nend_of_line = crlf\n",
+    });
+    run(["format"]);
+    expect(read("a.sh")).toBe("{\n\ta\n}\n");
+  });
+
+  test.each(["indentStyle", "indentWidth", "lineEnding"])("format.%s is an unknown key", (key) => {
+    write({ "a.sh": CLEAN, "shfex.json": `{ "format": { "${key}": 2 } }` });
+    expect(run(["format"])).toMatchObject({
+      status: 2,
+      stderr: expect.stringContaining(`unknown key: "format.${key}"`),
+    });
   });
 
   test.each([
@@ -304,12 +315,14 @@ describe("standard input", () => {
   });
 
   test("--stdin-filename selects the configuration", () => {
-    write({ "scripts/shfex.json": '{ "format": { "indentStyle": "space", "exclude": ["b.sh"] } }' });
-    const input = "if a; then\nb\nfi\n";
+    write({ "scripts/shfex.json": '{ "dialect": "zsh", "format": { "exclude": ["b.sh"] } }' });
+    // Zsh だけで有効な構文。
+    const input = "if [[ a ]] {\nb\n}\n";
+    const output = "if [[ a ]] {\n\tb\n}\n";
     const format = (...args: string[]) => run(["format", ...args, "-"], { input }).stdout;
-    expect(format()).toBe("if a; then\n\tb\nfi\n");
-    expect(format("--stdin-filename", "scripts/a.sh")).toBe("if a; then\n  b\nfi\n");
-    expect(format("--stdin-filename", "scripts/b.sh")).toBe("if a; then\n  b\nfi\n");
+    expect(format()).toBe("");
+    expect(format("--stdin-filename", "scripts/a.sh")).toBe(output);
+    expect(format("--stdin-filename", "scripts/b.sh")).toBe(output);
     expect(format("--stdin-filename", "scripts/b.sh", "--force-exclude")).toBe(input);
     expect(
       run(["check", "--output-format", "json", "--stdin-filename", "scripts/a.sh", "-"], { input }).stdout,
@@ -573,7 +586,7 @@ describe("usage", () => {
     [["check", "--backend", "native"]],
     [["check", "--dialect", "fish"]],
     [["format", "--fix"]],
-    [["format", "--line-ending", "crlf"]],
+    [["format", "--line-ending", "lf"]],
   ])("invalid arguments: %j", (args) => {
     expect(run(args)).toEqual({ status: 2, stdout: "", stderr: expect.stringContaining("--help") });
   });

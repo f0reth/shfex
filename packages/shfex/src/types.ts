@@ -1,7 +1,6 @@
 export type Backend = "auto" | "js" | "wasm";
 export type ResolvedDialect = "posix" | "bash" | "bats" | "zsh";
 export type Dialect = "auto" | ResolvedDialect;
-export type LineEnding = "preserve" | "lf";
 export interface EngineOptions { backend?: Backend }
 
 /** 0 始まり。character は UTF-16 コードユニット単位。 */
@@ -49,14 +48,8 @@ export interface FixOptions extends LintOptions {
   /** true なら unsafe な修正も適用。既定は false。 */
   unsafeFixes?: boolean;
 }
-export interface FormatOptions extends SourceOptions {
-  /** 既定は "tab"。 */
-  indentStyle?: "space" | "tab";
-  /** "space" の場合の幅。1 以上の整数。既定は 2。 */
-  indentWidth?: number;
-  /** 既定は "preserve"。"lf" は引用文字列や Here Document 内も変換。 */
-  lineEnding?: LineEnding;
-}
+/** スタイルは 1 つだけで、変更できない。 */
+export type FormatOptions = SourceOptions;
 
 export interface LintResult {
   /** 解析に使った方言。未対応の方言なら null。 */
@@ -82,7 +75,6 @@ export type FixResult =
 export interface ConfigValues {
   dialect?: Dialect;
   lint?: RuleSelection;
-  format?: Pick<FormatOptions, "indentStyle" | "indentWidth" | "lineEnding">;
 }
 /** パスはすべて "/" 区切りの絶対パス。 */
 export interface ConfigRequest {
@@ -90,19 +82,14 @@ export interface ConfigRequest {
   target: string;
   /** 使用する設定ファイル。なければ省略。 */
   configPath?: string;
-  /** 対象に近い順の .editorconfig。 */
-  editorConfigPaths?: string[];
   /** 読み込み済みの設定ファイルの内容。存在しなければ null。 */
   files: Record<string, string | null>;
   /** CLI オプション。 */
   overrides?: ConfigValues;
-  /** VS Code の tabSize / insertSpaces。 */
-  editorDefaults?: ConfigValues;
 }
 export interface ResolvedConfig {
   dialect: Dialect;
   rules: RuleSelection;
-  format: Required<NonNullable<ConfigValues["format"]>>;
   /** files.extendInclude に一致するか。 */
   included: boolean;
   /** files.exclude と、lint.exclude / format.exclude を反映した除外の有無。 */

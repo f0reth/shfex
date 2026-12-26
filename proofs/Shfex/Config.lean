@@ -3,9 +3,8 @@
 
 値はどの項目も「ある」か「ない」かだけで扱うため、1 つの項目を `Option α` で表す。
 
-- `resolve_precedence`: 値は、CLI、後に書かれた `overrides`、設定ファイル、EditorConfig、
-  エディターの既定値の順で最初に見つかったものになる。
-- `editor_precedence`: EditorConfig では、対象に近いファイルの、後に書かれたセクションが優先する。
+- `resolve_precedence`: 値は、CLI、後に書かれた `overrides`、設定ファイル、既定値の
+  順で最初に見つかったものになる。
 - `load_spec`: `extends` をたどる処理は循環していても停止する。エラーも不足もなければ、継承に
   循環はなく、値は自身、後に書かれた継承元の順で最初に見つかったものになる。
 
@@ -47,45 +46,18 @@ theorem overwrite (values : List (Option α)) (base : Option α) :
     simp [pick]
 
 /-- `resolve` での 1 つの項目の値。`entries` は対象に一致する `overrides`。 -/
-def resolve (cli : Option α) (entries : List (Option α)) (config editor default : Option α) :
+def resolve (cli : Option α) (entries : List (Option α)) (config default : Option α) :
     Option α :=
-  first (first (first cli (entries.foldl (fun value entry => first entry value) config)) editor) default
+  first (first cli (entries.foldl (fun value entry => first entry value) config)) default
 
 theorem resolve_precedence (cli : Option α) (entries : List (Option α))
-    (config editor default : Option α) :
-    resolve cli entries config editor default =
-      pick (cli :: entries.reverse ++ [config, editor, default]) := by
+    (config default : Option α) :
+    resolve cli entries config default =
+      pick (cli :: entries.reverse ++ [config, default]) := by
   unfold resolve
   rw [overwrite]
   simp only [first_eq, List.cons_append, pick_cons, pick_append, Option.or_assoc]
   simp [pick]
-
-/-! ### EditorConfig -/
-
-/-- `load_editor_configs`。`is_root` のファイルまでを使う。 -/
-def untilRoot (isRoot : β → Bool) : List β → List β
-  | [] => []
-  | c :: cs => if isRoot c then [c] else c :: untilRoot isRoot cs
-
-/-- `editor_values` での 1 つの項目。`configs` は、対象に近い順のファイルごとの、一致する
-セクションの値。 -/
-def editorValue (configs : List (List (Option α))) : Option α :=
-  configs.reverse.foldl
-    (fun value sections => sections.foldl (fun value entry => first entry value) value) none
-
-theorem editor_precedence (configs : List (List (Option α))) :
-    editorValue configs = pick (configs.flatMap List.reverse) := by
-  have h : ∀ (cs : List (List (Option α))) (base : Option α),
-      cs.foldl (fun value sections => sections.foldl (fun value entry => first entry value) value) base
-        = (pick (cs.reverse.flatMap List.reverse)).or base := by
-    intro cs
-    induction cs with
-    | nil => intro base; simp [pick]
-    | cons c cs ih =>
-      intro base
-      rw [List.foldl_cons, ih, overwrite]
-      simp [pick, Option.or_assoc]
-  rw [editorValue, h]; simp
 
 /-! ### 継承 -/
 
