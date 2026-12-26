@@ -107,6 +107,22 @@ test.runIf(availableShells.includes("bash"))("formatting keeps redirections righ
   expect(execute("bash", format("bash", source))).toEqual(result);
 });
 
+// 標準出力が閉じるまで待つため、プロセス置換の出力もすべて含まれる。
+test.runIf(availableShells.includes("zsh"))("formatting keeps `>>(cmd)` in zsh", () => {
+  const source = "echo  hi >>(cat; echo end)\n";
+  const result = execute("zsh", source);
+  expect(result).toEqual({ status: 0, stdout: "hi\nend\n", stderr: "", files: [] });
+  expect(execute("zsh", format("zsh", source))).toEqual(result);
+});
+
+test.runIf(availableShells.includes("zsh"))("lines after `<<(cmd)` are not a here-document in zsh", () => {
+  const source = "cat  <<(echo hi)\necho '`date`'\necho `echo a`\ncat  << (b)\n$1\n(b)\n";
+  const result = execute("zsh", source);
+  expect(result).toEqual({ status: 0, stdout: "hi\n`date`\na\none\n", stderr: "", files: [] });
+  expect(execute("zsh", format("zsh", source))).toEqual(result);
+  expect(execute("zsh", fix("zsh", source))).toEqual(result);
+});
+
 // 元の `==` は POSIX で定義されず dash では失敗するため、修正後の結果を指定する。
 test.each(availableShells)("SH009 is fixed to work in %s", (shell) => {
   const { output } = engine.fix('#!/bin/sh\n[ "$1" == one ] && echo yes\n') as { output: string };

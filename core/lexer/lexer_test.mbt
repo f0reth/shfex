@@ -78,6 +78,28 @@ test "file descriptors in Zsh" {
 }
 
 ///|
+test "`<<(` and `>>(` in Zsh are `<` or `>` and a process substitution" {
+  assert_eq(lex("<<(", Word, dialect=Zsh), [(Less, "<"), (ProcessOpen, "<(")])
+  assert_eq(lex("<<<(", Word, dialect=Zsh), [(TLess, "<<<"), (ExtglobOpen, "(")])
+  assert_eq(lex("<<-(", Word, dialect=Zsh), [
+    (DLessDash, "<<-"),
+    (ExtglobOpen, "("),
+  ])
+  assert_eq(lex("<<(", Word), [(DLess, "<<"), (LParen, "(")])
+  assert_eq(lex(">>(", Word, dialect=Zsh), [(Great, ">"), (ProcessOpen, ">(")])
+  assert_eq(lex("2>>(", Word, dialect=Zsh), [
+    (IoNumber, "2"),
+    (Great, ">"),
+    (ProcessOpen, ">("),
+  ])
+  assert_eq(lex(">>>(", Word, dialect=Zsh), [
+    (DGreat, ">>"),
+    (ProcessOpen, ">("),
+  ])
+  assert_eq(lex(">>(", Word), [(DGreat, ">>"), (LParen, "(")])
+}
+
+///|
 test "longest operator wins" {
   let operators : Array[(@syntax.TokenKind, String)] = [
     (And, "&"),

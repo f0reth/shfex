@@ -43,6 +43,9 @@ fn Lexer::zsh_operator(
     // `&!` と `&|` は、ジョブの管理から外して実行する。
     ('&', '!' | '|') => (And, 2)
     ('&', '>') => if char(2) == '>' { (AndDGreat, 3) } else { (AndGreat, 2) }
+    // `<<(cmd)` と `>>(cmd)` は、`<` か `>` と、プロセス置換になる。
+    ('<', '<') if char(2) == '(' => (Less, 1)
+    ('>', '>') if char(2) == '(' => (Great, 1)
     ('>', '>') => if char(2) == '&' { (AndDGreat, 3) } else { (DGreat, 2) }
     ('>', '&') => (GreatAnd, 2)
     ('>', '!') => (GreatPipe, 2)

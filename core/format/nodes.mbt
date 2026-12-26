@@ -277,11 +277,14 @@ fn Printer::redirect(self : Printer, node : @syntax.Node) -> Unit {
         let needs_space = text.has_prefix("<") ||
           text.has_prefix(">(") ||
           (operator is Some(DLess) && text.has_prefix("-")) ||
-          // Zsh では、`>(`、`<=(`、`>!` になる。
+          // Zsh では、`>(`、`<<(`、`<=(`、`>!` になる。
           (
             self.dialect is Zsh &&
-            !(operator is Some(DLess | DLessDash)) &&
-            ["(", "=(", "!"].any(prefix => text.has_prefix(prefix))
+            (match operator {
+              Some(DLess) => text.has_prefix("(")
+              Some(DLessDash) => false
+              _ => ["(", "=(", "!"].any(prefix => text.has_prefix(prefix))
+            })
           )
         let glue = if needs_space { " " } else { "" }
         ignore(self.gap(target.start, glue, Join))

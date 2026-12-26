@@ -113,6 +113,36 @@ test "redirections and words right after `>&-`" {
 }
 
 ///|
+test "process substitutions right after `<` and `>` in Zsh" {
+  for
+    source, expected in {
+      "a  >>(b  c)": "a > >(b c)\n",
+      "a 2>>(b)": "a 2> >(b)\n",
+      "a {b}>>(c)": "a {b}> >(c)\n",
+      "a>>(b)c d": "a > >(b)c d\n",
+      ">>(a) b": "> >(a) b\n",
+      "{ a }>>(b)": "{ a; } > >(b)\n",
+      "a >>>(b)": "a >> >(b)\n",
+      "a  <<(b  c)\necho    d": "a < <(b c)\necho d\n",
+      "a 3<<(b)": "a 3< <(b)\n",
+      "a {b}<<(c)d": "a {b}< <(c)d\n",
+      "{ a }<<(b)": "{ a; } < <(b)\n",
+      "a <<<(b)": "a <<< (b)\n",
+      "a <<<<(b)": "a <<< <(b)\n",
+      // 空白か `-` があれば、`(b)` はヒアドキュメントの区切りになる。
+      "a  <<  (b)\nc   d\n(b)": "a << (b)\nc   d\n(b)\n",
+      "a  <<\\\n(b)\nc   d\n(b)": "a <<\\\n(b)\nc   d\n(b)\n",
+      "a  <<- (b)\nc   d\n(b)": "a <<-(b)\nc   d\n(b)\n",
+      // 次の `(b)` は、追記先のファイル名になる glob。
+      "a >> (b)": "a >> (b)\n",
+      "a >>|(b)": "a >>| (b)\n",
+      "a &>>(b)": "a &>> (b)\n",
+    } {
+    assert_eq(format(source, dialect=Zsh), expected, msg=source)
+  }
+}
+
+///|
 test "compound commands" {
   check({
     "if a;then b;elif c;then d;else e;fi": "if a; then b; elif c; then d; else e; fi\n",
