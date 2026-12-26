@@ -229,6 +229,12 @@ test "suppressions apply to the same commands after formatting" {
       "; # shfex-ignore SH004\na": "# shfex-ignore SH004\na\n",
       "; # shfex-ignore format\na  b": "# shfex-ignore format\na  b\n",
       "case x in\na)\n# shfex-ignore SH004\nb;|\nesac": "case x in\na)\n\t# shfex-ignore SH004\n\tb\n\t;|\nesac\n",
+      // 条件の直後に置く本体。
+      "if\n# shfex-ignore format\n[[  a ]]   {  b }": "if\n# shfex-ignore format\n[[  a ]] { b; }\n",
+      "if\n# shfex-ignore format\n[[  a ]] {\nb\n} elif [[  c ]] { d }": "if\n# shfex-ignore format\n[[  a ]] {\n\tb\n} elif [[ c ]] { d; }\n",
+      "if\n# shfex-ignore format\n((  a ))  b  c": "if\n# shfex-ignore format\n((  a )) b c\n",
+      "while\n# shfex-ignore format\n[[  a ]] \\\n{ b }": "while\n# shfex-ignore format\n[[  a ]] { b; }\n",
+      "if\n# shfex-ignore format\na  b; then c; fi": "if\n\t# shfex-ignore format\na  b\nthen c; fi\n",
       "{\n# shfex-ignore SH004\na &! }": "{\n\t# shfex-ignore SH004\n\ta &!\n}\n",
     } {
     assert_eq(format(source, dialect=Zsh), expected, msg=source)

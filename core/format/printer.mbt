@@ -22,6 +22,7 @@ fn Trivia::start(self : Trivia) -> Int32 {
 
 ///|
 /// 次のトークンとの間の改行の扱い。コメントや heredoc があれば、どの場合も改行する。
+/// 整形の抑制範囲の後では、`Join` も `Keep` と同じく元の改行を保持する。
 priv enum Break {
   /// 改行を除く。
   Join
@@ -303,7 +304,7 @@ fn Printer::gap(
         has_newline || !(self.is_heredoc_pending(next) || self.is_pinned(next))
     })
   if breaks {
-    self.lines(items, next, glue, indent)
+    self.lines(items, next, glue, break_, indent)
     self.cursor += items.length()
     return true
   }
@@ -329,13 +330,15 @@ fn Printer::lines(
   items : ArrayView[Trivia],
   next : Int32,
   glue : String,
+  break_ : Break,
   indent : Int32,
 ) -> Unit {
   let newlines = self.contents(items)
   if !newlines.is_empty() {
     self.newlines(newlines)
-  } else if self.is_heredoc_pending(next) {
-    // 整形の抑制範囲の後ろに、同じ行の閉じるトークンが続く。
+  } else if !(break_ is Split) || self.is_heredoc_pending(next) {
+    // 整形の抑制範囲の後ろに、同じ行のトークンが続く。Zsh の `if [[ a ]] { b }` の本体は、
+    // 改行すると構文エラーになる。
     self.output.write_string(glue)
     return
   } else {
