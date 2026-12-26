@@ -2,10 +2,10 @@
 /// Bash と規則が異なる Zsh の構文。
 
 ///|
-/// 改行と `;`。
+/// 改行と、Zsh では `;`。
 fn Parser::skip_separators(self : Parser) -> Unit {
   self.skip_newlines()
-  while self.peek(Command).kind is Semi {
+  while self.is_zsh() && self.peek(Command).kind is Semi {
     self.bump(self.peek(Command))
     self.skip_newlines()
   }
@@ -229,7 +229,7 @@ fn Parser::zsh_function(
   if !has_name {
     // その場で実行する関数の引数。
     self.skip_blanks()
-    while self.redirect() || self.word(Word) {
+    while self.redirect(Word) || self.word(Word) {
       self.skip_blanks()
     }
   }

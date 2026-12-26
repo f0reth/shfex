@@ -355,14 +355,14 @@ fn Parser::command(self : Parser, stop : Int32) -> Bool {
   }
   // `<file while read x; do ...` のように、Zsh では複合コマンドの前にも置ける。
   let mut has_redirect = false
-  while self.is_zsh() && self.redirect() {
+  while self.is_zsh() && self.redirect(Command) {
     has_redirect = true
     self.skip_blanks()
   }
   let found = match self.compound(stop) {
     Some(kind) => {
       self.skip_blanks()
-      while self.redirect() {
+      while self.redirect(Word) {
         self.skip_blanks()
       }
       ignore(self.wrap(checkpoint, kind))
@@ -674,7 +674,7 @@ fn Parser::case_clause(self : Parser, stop : Int32) -> Unit {
   if !self.word(Word) {
     self.expected("a word")
   }
-  self.skip_newlines()
+  self.skip_separators()
   let mut end = ESAC
   let mut end_name = "`esac`"
   match self.keyword(Command) {
@@ -686,13 +686,13 @@ fn Parser::case_clause(self : Parser, stop : Int32) -> Unit {
     }
     _ => self.unclosed("`in`", opener)
   }
-  self.skip_newlines()
+  self.skip_separators()
   while !self.at_case_end(stop, end) {
     if !self.case_item(stop | CASE_END, end) {
       self.unexpected()
       self.bump_error(Command)
     }
-    self.skip_newlines()
+    self.skip_separators()
   }
   self.close(end, end_name, opener)
 }
@@ -717,40 +717,64 @@ fn Parser::at_case_end(self : Parser, stop : Int32, end : Int32) -> Bool {
 }
 
 ///|
+/// `case` のパターンの単語。何も読まなければ false。
+fn Parser::pattern_word(self : Parser) -> Bool {
+  // Zsh の `(#b)` や `(a ##)` の `#` は、コメントではない。
+  let is_hash = self.is_zsh() && self.char(self.offset) == '#'
+  self.word(if is_hash { WordPart } else { Word })
+}
+
+///|
+/// `case` のパターンの区切り。Zsh の `a||b` は、空のパターンを挟む 2 つの `|` になる。
+fn Parser::at_pattern_separator(self : Parser) -> Bool {
+  let kind = self.peek(Word).kind
+  kind is Pipe || (self.is_zsh() && kind is PipePipe)
+}
+
+///|
 /// `end` は `case` を閉じるトークン。何も読まなければ false。
 fn Parser::case_item(self : Parser, stop : Int32, end : Int32) -> Bool {
-  guard self.peek(Word).kind is LParen || is_word_part(self.peek(Word).kind) else {
+  let first = self.peek(Word).kind
+  guard first is LParen ||
+    is_word_part(first) ||
+    (self.is_zsh() && self.at_pattern_separator()) else {
     return false
   }
   let checkpoint = self.checkpoint()
   let is_parenthesized = self.char(self.offset) == '(' &&
     !(self.is_zsh() && self.is_pattern_group())
+  // Zsh の括弧の中では、空白も `#` もパターンの一部になる。
+  let is_zsh_group = self.is_zsh() && is_parenthesized
   if is_parenthesized {
     self.push(LParen, self.offset + 1)
-    // `(#* | a)` の `#` はコメントではない。
-    if !(self.is_zsh() && self.char(self.offset) == '#') {
-      self.skip_blanks()
-    }
+    self.skip_blanks(comments=!is_zsh_group)
   }
+  let mut has_separator = false
   while true {
     let checkpoint = self.checkpoint()
-    let is_hash = self.is_zsh() && self.char(self.offset) == '#'
-    if !self.word(if is_hash { WordPart } else { Word }) {
+    if self.pattern_word() {
+      self.skip_blanks(comments=!is_zsh_group)
+      if is_zsh_group && self.pattern_word() {
+        // `(not ok*)`
+        self.skip_blanks(comments=false)
+        while self.pattern_word() {
+          self.skip_blanks(comments=false)
+        }
+        ignore(self.wrap(checkpoint, ExtendedGlob))
+        ignore(self.wrap(checkpoint, Word))
+      }
+    } else if !(self.is_zsh() &&
+      (
+        self.at_pattern_separator() ||
+        (has_separator && self.peek(Word).kind is RParen)
+      )) {
+      // Zsh では、`(|a)` や `a|)` のように空のパターンも書ける。
       self.expected("a pattern")
     }
-    self.skip_blanks()
-    if self.is_zsh() && is_parenthesized && self.word(Word) {
-      // `(not ok*)` のように、括弧の中では空白もパターンの一部になる。
-      self.skip_blanks()
-      while self.word(Word) {
-        self.skip_blanks()
-      }
-      ignore(self.wrap(checkpoint, ExtendedGlob))
-      ignore(self.wrap(checkpoint, Word))
-    }
-    guard self.peek(Word).kind is Pipe else { break }
+    guard self.at_pattern_separator() else { break }
+    has_separator = true
     self.bump(self.peek(Word))
-    self.skip_blanks()
+    self.skip_blanks(comments=!is_zsh_group)
   }
   if self.peek(Word).kind is RParen {
     self.bump(self.peek(Word))
@@ -894,7 +918,7 @@ fn Parser::bats_test(self : Parser, stop : Int32) -> Unit {
     }
     self.close(RBRACE, "`}`", opener)
     self.skip_blanks()
-    while self.redirect() {
+    while self.redirect(Word) {
       self.skip_blanks()
     }
     ignore(self.wrap(body, BraceGroup))
@@ -956,7 +980,7 @@ fn Parser::simple_command(
   while true {
     // 関数名になりうるのは最初の単語だけ。
     let mode : @lexer.Mode = if empty { Command } else { Word }
-    if self.redirect() {
+    if self.redirect(mode) {
       empty = false
       is_definable = false
       self.skip_blanks()
@@ -1017,8 +1041,8 @@ fn Parser::simple_command(
 
 ///|
 /// 何も読まなければ false。
-fn Parser::redirect(self : Parser) -> Bool {
-  let first = self.peek(Word)
+fn Parser::redirect(self : Parser, mode : @lexer.Mode) -> Bool {
+  let first = self.peek(mode)
   let has_descriptor = first.kind is (IoNumber | IoVariable)
   guard has_descriptor || is_redirect(first.kind) else { return false }
   let checkpoint = self.checkpoint()
@@ -1030,9 +1054,13 @@ fn Parser::redirect(self : Parser) -> Bool {
   self.bump(operator)
   self.skip_blanks()
   let word_start = self.offset
-  // `>&1>f` の `1` は、次のリダイレクトの記述子ではなく複製元。
-  let is_adjacent = operator.kind is (LessAnd | GreatAnd) &&
-    self.peek(Word).kind is IoNumber
+  let is_adjacent = match self.peek(Word).kind {
+    // `>&1>f` の `1` は、次のリダイレクトの記述子ではなく複製元。
+    IoNumber => operator.kind is (LessAnd | GreatAnd)
+    // Zsh では、`>{a}>f` の `{a}` はファイル名。
+    IoVariable => self.is_zsh()
+    _ => false
+  }
   if !self.word(if is_adjacent { WordPart } else { Word }) {
     self.expected("a word after the redirection operator")
   } else if operator.kind is (DLess | DLessDash) {

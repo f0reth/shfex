@@ -365,9 +365,10 @@ fn Parser::leave(self : Parser) -> Unit {
 }
 
 ///|
-/// 空白、行継続、コメントを読み飛ばす。
-fn Parser::skip_blanks(self : Parser) -> Unit {
-  while true {
+/// 空白、行継続、コメントを読み飛ばす。`comments` が false なら、`#` の手前で止まる。
+fn Parser::skip_blanks(self : Parser, comments~ : Bool = true) -> Unit {
+  // コメントは行末まで走査されるので、読み飛ばさない場合は字句解析もしない。
+  while comments || self.char(self.offset) != '#' {
     let token = self.peek(Command)
     guard token.kind is (Blank | LineContinuation | Comment) else { break }
     self.trivia.push(

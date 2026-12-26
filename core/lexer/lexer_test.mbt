@@ -58,6 +58,23 @@ test "file descriptors must touch the operator" {
   assert_eq(lex("{fd}<", Word), [(IoVariable, "{fd}"), (Less, "<")])
   assert_eq(lex("{fd}<", Word, dialect=Posix), [(Literal, "{fd}"), (Less, "<")])
   assert_eq(lex("2<(", Word), [(Literal, "2"), (ProcessOpen, "<(")])
+  assert_eq(lex("1&>", Word), [(Literal, "1"), (AndGreat, "&>")])
+}
+
+///|
+test "file descriptors in Zsh" {
+  assert_eq(lex("1&>", Word, dialect=Zsh), [(IoNumber, "1"), (AndGreat, "&>")])
+  assert_eq(lex("1&>>", Word, dialect=Zsh), [
+    (IoNumber, "1"),
+    (AndDGreat, "&>>"),
+  ])
+  assert_eq(lex("{fd}&>", Word, dialect=Zsh), [
+    (IoVariable, "{fd}"),
+    (AndGreat, "&>"),
+  ])
+  assert_eq(lex("1&", Word, dialect=Zsh), [(Literal, "1"), (And, "&")])
+  assert_eq(lex("12&>", Word, dialect=Zsh), [(Literal, "12"), (AndGreat, "&>")])
+  assert_eq(lex("12>", Word, dialect=Zsh), [(Literal, "12"), (Great, ">")])
 }
 
 ///|

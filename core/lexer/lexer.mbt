@@ -311,14 +311,24 @@ fn Lexer::io_prefix(
       return None
     }
     (IoVariable, name + 1)
+  } else if self.dialect is Zsh {
+    // Zsh の記述子は 1 桁だけ。`12>f` の `12` は引数になる。
+    (IoNumber, offset + 1)
   } else {
     (IoNumber, self.digits_end(offset))
   }
-  // `2<(cmd)` はプロセス置換を含む単語。
-  guard self.char(end) is ('<' | '>') && self.char(end + 1) != '(' else {
+  // Zsh の `2<1-10>` は、数値 glob を含む単語。
+  guard !(self.dialect is Zsh && self.numeric_glob_end(end) is Some(_)) else {
     return None
   }
-  Some((kind, end))
+  match (self.char(end), self.char(end + 1)) {
+    // `2<(cmd)` はプロセス置換を含む単語。
+    ('<' | '>', '(') => None
+    ('<' | '>', _) => Some((kind, end))
+    // Bash では、`1&>f` の `1` は引数になる。
+    ('&', '>') if self.dialect is Zsh => Some((kind, end))
+    _ => None
+  }
 }
 
 ///|
@@ -341,9 +351,7 @@ fn Lexer::unquoted(
     '`' => return (Backtick, offset + 1)
     '<' | '>' if self.char(offset + 1) == '(' =>
       return (ProcessOpen, offset + 2)
-    '<' if self.dialect is Zsh &&
-      !(mode is Command) &&
-      self.numeric_glob_end(offset) is Some(_) => ()
+    '<' if self.dialect is Zsh && self.numeric_glob_end(offset) is Some(_) => ()
     '<' | '>' | ';' | '&' | '|' | '(' | ')' => return self.operator(offset)
     '#' if !(mode is WordPart) => return self.comment(offset)
     '0'..<='9' | '{' if mode is (Command | Word) =>

@@ -359,6 +359,16 @@ test "Zsh" {
       "case a {\nb) c;|\n  (d|e)f) g\n}": "case a {\nb) c ;|\n(d|e)f) g\n}\n",
       "case a in (not  ok*)  b;; esac": "case a in (not  ok*) b ;; esac\n",
       "a  &!\nb >>|  c": "a &!\nb >>|c\n",
+      "a  1&>  b": "a 1&>b\n",
+      "a  1  &>b": "a 1 &>b\n",
+      "a  {b}&>>c": "a {b}&>>c\n",
+      "a 12&>b": "a 12 &>b\n",
+      "a >{b}&>c": "a >{b} &>c\n",
+      "a >&{b}>c": "a >&{b} >c\n",
+      "<1-2>a  b": "<1-2>a b\n",
+      ">a  <->b  c": ">a <->b c\n",
+      "{a}>b": "{ a; } >b\n",
+      "{a}&>b": "{ a; } &>b\n",
       // 空白を除くと、プロセス置換や別の演算子になる。
       "a >  (b)": "a > (b)\n",
       "a >  !b": "a > !b\n",
@@ -372,8 +382,25 @@ test "Zsh" {
       "{ echo a\\\n}": "{ echo a\\\n}\n",
       "{ echo a}}": "{ echo a}}\n",
       "case a {  b) c d}}": "case a { b) c d}}\n",
-      "case a {  b) c }}": "case a { b) c }}\n",
-      "case a {\nb) c }}": "case a {\nb) c }}\n",
+      "{ case a {  b) c }}": "{ case a { b) c; }}\n",
+      "{ { a }}": "{ { a; }}\n",
+      "{ for x (a) { b }}": "{ for x (a) { b; }}\n",
+      "case a; in b) c ;; esac": "case a in b) c ;; esac\n",
+      "case a in; b) c ;; ; d) e ;; esac": "case a in b) c ;; d) e ;; esac\n",
+      "case a in (|b) c ;; esac": "case a in (| b) c ;; esac\n",
+      "case a in b|) c ;; esac": "case a in b |) c ;; esac\n",
+      "case a in b||c) d ;; esac": "case a in b || c) d ;; esac\n",
+      "case a in ((#b)(c)  ##(d))  e ;; esac": "case a in ((#b)(c)  ##(d)) e ;; esac\n",
+      "case a in (b | #c)  d ;; esac": "case a in (b | #c) d ;; esac\n",
+      "a  2<->": "a 2<->\n",
+      "2<1-2>a  b": "2<1-2>a b\n",
+      "a  {b}<1-2>": "a {b}<1-2>\n",
+      "_a[b()  { c }": "_a[b() { c; }\n",
+      "a[b;c]=d": "a[b; c]=d\n",
+      "a[${x//;/}]=(b  c)": "a[${x//;/}]=(b c)\n",
+      "a[${x//[/}]=(b  c)": "a[${x//[/}]=(b c)\n",
+      "a[$(b ${x//)/})]=(c  d)": "a[$(b ${x//)/})]=(c d)\n",
+      "${ a} ()b": "${ a}() b\n",
       "{ if a; then b; fi}": "{ if a; then b; fi; }\n",
       "{ [[ a ]]}": "{ [[ a ]]; }\n",
       "( )": "( )\n",
@@ -389,6 +416,12 @@ test "Zsh" {
     } {
     assert_eq(format(source, dialect=Zsh), expected, msg=source)
   }
+}
+
+///|
+test "comments after an unclosed `[` in POSIX sh" {
+  assert_eq(format("a[;#]=", dialect=Posix), "a[ #]=\n")
+  assert_eq(format("a[;#[[]]]=|", dialect=Posix), "a[ #[[]]]=|\n")
 }
 
 ///|

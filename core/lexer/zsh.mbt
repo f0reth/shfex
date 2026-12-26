@@ -67,12 +67,15 @@ fn Lexer::zsh_unquoted(
       Some((ProcessOpen, offset + 2))
     '(' if mode is (Word | WordPart) && self.char(offset + 1) != ')' =>
       Some((ExtglobOpen, offset + 1))
-    // コマンドの先頭では、`{a}` もブロックになる。
-    '{' if mode is Command && self.io_prefix(offset) is None =>
-      Some((Literal, offset + 1))
+    // コマンドの先頭では、`{a}` も `{a}>f` もブロックになる。
+    '{' if mode is Command => Some((Literal, offset + 1))
     // 単独の `}` は、引数の位置でもブロックを閉じる。
-    '}' if mode is (Command | Word) && self.at_closing_brace(offset) =>
-      Some((RBrace, offset + 1))
+    // `{ { a }}` の `}}` は 2 つのブロックを閉じる。
+    '}' if mode is (Command | Word) &&
+      (
+        self.at_closing_brace(offset) ||
+        (self.char(offset + 1) == '}' && self.at_closing_brace(offset + 1))
+      ) => Some((RBrace, offset + 1))
     _ => None
   }
 }
@@ -108,7 +111,9 @@ fn Lexer::is_word_end(self : Lexer, offset : Int32) -> Bool {
   }
   self.char(offset)
   is (-1 | ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | ')') ||
-  self.newline_length(offset) > 0
+  self.newline_length(offset) > 0 ||
+  // `f()` の `()` は、単語に含まれない。
+  (self.char(offset) == '(' && self.char(offset + 1) == ')')
 }
 
 ///|

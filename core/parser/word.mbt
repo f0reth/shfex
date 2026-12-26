@@ -495,8 +495,7 @@ fn Parser::assignment(self : Parser) -> Bool {
   guard name > self.offset && self.peek(Word).kind is Literal else {
     return false
   }
-  let is_subscript = self.char(name) == '[' &&
-    (!self.is_posix() || self.is_subscript_assignment(name))
+  let is_subscript = self.is_assignment_subscript(name)
   guard is_subscript || self.assignment_operator_end(name) > name else {
     return false
   }
@@ -545,14 +544,29 @@ fn Parser::assignment_operator_end(self : Parser, offset : Int32) -> Int32 {
 }
 
 ///|
-/// POSIX sh では `a[` も通常の単語なので、対応する `]` の直後に `=` か `+=` が続く場合だけ
-/// 添字とみなす。引用符と括弧の外では、改行と `;` を越えて探さない。
-fn Parser::is_subscript_assignment(self : Parser, offset : Int32) -> Bool {
+/// 代入の対象に続く `[` が添字の始まり。
+fn Parser::is_assignment_subscript(self : Parser, offset : Int32) -> Bool {
+  guard self.char(offset) == '[' else { return false }
+  match self.lexer.dialect {
+    // `a[` も通常の単語なので、`]` の直後に `=` か `+=` が続く場合だけ添字とみなす。
+    Posix =>
+      self.subscript_end(offset) is Some(end) &&
+      self.assignment_operator_end(end) > end
+    // `a[b() { ... }` のように、閉じない `[` は通常の文字になる。
+    Zsh => self.subscript_end(offset) is Some(_)
+    _ => true
+  }
+}
+
+///|
+/// `[` に対応する `]` の直後。引用符、括弧、`${...}` の外では、改行、`;`、コメントを越えて探さない。
+fn Parser::subscript_end(self : Parser, offset : Int32) -> Int32? {
   // 不正な入力で同じ範囲を繰り返し調べないよう、算術式の読み直しと同じ上限を使う。
-  guard self.shared.retry_budget >= 0 else { return false }
+  guard self.shared.retry_budget >= 0 else { return None }
   let mut end = offset
   let mut brackets = 0
-  let mut parens = 0
+  // 開いている `(` と `${` を閉じる文字。
+  let closers : Array[Int32] = []
   let mut quote = -1
   let close = while true {
     let char = self.char(end)
@@ -562,10 +576,17 @@ fn Parser::is_subscript_assignment(self : Parser, offset : Int32) -> Bool {
       _ if quote == char => quote = -1
       _ if quote != -1 => ()
       '\'' | '"' | '`' => quote = char
-      '(' => parens += 1
-      ')' if parens > 0 => parens -= 1
-      _ if parens > 0 => ()
+      '$' if self.char(end + 1) == '{' => {
+        closers.push('}')
+        end += 1
+      }
+      // `${a//(/}` の `(` は通常の文字だが、`${a:-$(b)}` の `$(` は括弧を開く。
+      '(' if closers.last() != Some('}') || self.char(end - 1) == '$' =>
+        closers.push(')')
+      _ if closers.last() == Some(char) => ignore(closers.pop())
+      _ if !closers.is_empty() => ()
       '\n' | ';' => break None
+      ' ' | '\t' if self.char(end + 1) == '#' => break None
       '[' => brackets += 1
       ']' => {
         brackets -= 1
@@ -580,7 +601,7 @@ fn Parser::is_subscript_assignment(self : Parser, offset : Int32) -> Bool {
     None
   }
   self.shared.retry_budget -= end - offset
-  close is Some(close) && self.assignment_operator_end(close) > close
+  close
 }
 
 ///|
