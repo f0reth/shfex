@@ -324,3 +324,44 @@ test "rereading an arithmetic expansion does not queue heredocs twice" {
   assert_eq(errors(source, Bash).length(), 1)
   assert_eq(@parser.parse(source, Bash).heredocs.length(), 2)
 }
+
+///|
+test "Bats tests need a name and a body" {
+  for
+    source, expected in {
+      "@test { a; }": ["expected a test name @6 \"{\""],
+      "@test a\n{ b; }": ["expected `{` @7 \"\\n\""],
+      "@test a { b": ["expected `}` to close this @8 \"{\""],
+      "@test a {\n}": ["expected a command @10 \"}\""],
+      "@test a (b) 'c { d; }": [],
+      "@test a { }": [],
+      "@test a {}": [],
+      "@test # a {b; } >c": [],
+      // 最後の `{` より前は、すべて名前になる。
+      "@test a { f() { b; }; }": ["unexpected `}` @22 \"}\""],
+    } {
+    assert_eq(errors(source, Bats), expected)
+  }
+}
+
+///|
+test "Zsh errors" {
+  for
+    source, expected in {
+      "if [[ a ]] { b": ["expected `}` to close this @11 \"{\""],
+      "if a; { b }": ["expected `then` to close this @0 \"if\""],
+      "{ a } }": ["unexpected `}` @6 \"}\""],
+      "echo a)": ["unexpected `)` @6 \")\""],
+      "echo a(b": ["expected `)` to close this @6 \"(\""],
+      "echo ${(f)a": ["expected `}` to close this @5 \"${\""],
+      "foreach a (1) b": ["expected `end` to close this @0 \"foreach\""],
+      "a=1 () { b }": ["unexpected `(` @4 \"(\""],
+      "for a 3<&0(b) c": [],
+      "case a in (')') b;; esac": [],
+      "case a in (\")\") b;; esac": [],
+      "case a in ('\\') b;; esac": [],
+      "case a in ($'\\')') b;; esac": [],
+    } {
+    assert_eq(errors(source, Zsh), expected, msg=source)
+  }
+}

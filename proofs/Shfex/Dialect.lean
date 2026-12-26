@@ -27,6 +27,8 @@ def word (s : String) : List Nat := s.toList.map Char.toNat
 inductive Detected where
   | posix
   | bash
+  | bats
+  | zsh
   | unsupported (start stop : Nat)
   deriving DecidableEq, Repr
 
@@ -34,6 +36,8 @@ def classify (text : Text) (start stop : Nat) : Detected :=
   let name := slice text start stop
   if name = word "sh" ∨ name = word "dash" ∨ name = word "ash" then .posix
   else if name = word "bash" then .bash
+  else if name = word "bats" then .bats
+  else if name = word "zsh" then .zsh
   else .unsupported start stop
 
 def nextWord (text : Text) (offset limit : Nat) : Option (Nat × Nat) :=
@@ -226,10 +230,16 @@ def directiveLoop (text : Text) (line : Nat) : Option Detected :=
 termination_by text.size - line
 decreasing_by all_goals (have := (lineEnd_spec text line (by omega)).1; omega)
 
+/-- Zsh の補完関数の先頭にある `#compdef` か `#autoload`。 -/
+def isCompletion (text : Text) : Bool :=
+  (word "#compdef").isPrefixOf text.toList || (word "#autoload").isPrefixOf text.toList
+
 def detect (text : Text) : Option Detected :=
   match directiveLoop text 0 with
   | some detected => some detected
-  | none => (shellName text).map fun (start, stop) => classify text start stop
+  | none =>
+    if isCompletion text then some .zsh
+    else (shellName text).map fun (start, stop) => classify text start stop
 
 /-! ### 仕様と証明 -/
 
@@ -308,23 +318,27 @@ theorem directiveLoop_spec (text : Text) (line : Nat) (d : Detected)
        cases h
        exact shellOption_spec text _ _ (lineEnd_spec text _ (Nat.le_of_lt hlt)).2.1 _ hs)
 
-/-- 方言は `shell=` か `#!` の行のシェルの名前だけから決まる。未対応と報告する範囲もその語になる。 -/
+/-- 方言は `shell=`、`#compdef` か `#autoload`、`#!` の行のシェルの名前だけから決まる。未対応と報告する範囲もその語になる。 -/
 theorem detect_spec (text : Text) (d : Detected) (h : detect text = some d) :
-    IsOption text d ∨
+    IsOption text d ∨ (isCompletion text = true ∧ d = .zsh) ∨
     (slice text 0 2 = word "#!" ∧ ∃ s e, IsName text s e ∧ d = classify text s e) := by
   unfold detect at h
   split at h
   · rename_i hd
     cases h
     exact .inl (directiveLoop_spec text 0 _ hd)
-  · simp only [Option.map_eq_some_iff, Prod.exists] at h
-    obtain ⟨s, e, hn, rfl⟩ := h
-    unfold shellName at hn
-    split at hn
-    · rename_i hb
-      exact .inr ⟨hb, s, e, shellLoop_spec text _ _ none (lineEnd_spec text 0 (Nat.zero_le _)).2.1
-        (by simp) s e hn, rfl⟩
-    · cases hn
+  · split at h
+    · rename_i hc
+      cases h
+      exact .inr (.inl ⟨hc, rfl⟩)
+    · simp only [Option.map_eq_some_iff, Prod.exists] at h
+      obtain ⟨s, e, hn, rfl⟩ := h
+      unfold shellName at hn
+      split at hn
+      · rename_i hb
+        exact .inr (.inr ⟨hb, s, e, shellLoop_spec text _ _ none
+          (lineEnd_spec text 0 (Nat.zero_le _)).2.1 (by simp) s e hn, rfl⟩)
+      · cases hn
 
 theorem detect_range (text : Text) (s e : Nat) (h : detect text = some (.unsupported s e)) :
     s ≤ e ∧ e ≤ text.size := by
@@ -336,9 +350,14 @@ theorem detect_range (text : Text) (s e : Nat) (h : detect text = some (.unsuppo
     · cases h
     · split at h
       · cases h
-      · cases h; exact ⟨rfl, rfl⟩
-  rcases detect_spec text _ h with ⟨a, b, _, h1, h2, _, h3⟩ | ⟨_, a, b, hn, h3⟩
+      · split at h
+        · cases h
+        · split at h
+          · cases h
+          · cases h; exact ⟨rfl, rfl⟩
+  rcases detect_spec text _ h with ⟨a, b, _, h1, h2, _, h3⟩ | ⟨_, h3⟩ | ⟨_, a, b, hn, h3⟩
   · obtain ⟨rfl, rfl⟩ := hc a b h3; exact ⟨h1, h2⟩
+  · cases h3
   · obtain ⟨rfl, rfl⟩ := hc a b h3; exact ⟨hn.le, hn.bound⟩
 
 end Shfex.Dialect

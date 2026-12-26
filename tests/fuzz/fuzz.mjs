@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import { fixtures } from "../../benchmarks/fixtures.mjs";
 import { loadBench } from "../../benchmarks/backend.mjs";
 import { createEngine } from "../../packages/shfex/dist/node.js";
-import { cases } from "../compatibility/cases.mjs";
+import { cases, zshCases } from "../compatibility/cases.mjs";
 
 const HEAP_LIMIT_MIB = 256;
 /** 1 回の呼び出しの上限。GC などの一時的な遅れと区別するため、超えた入力は計測し直す。 */
@@ -20,11 +20,12 @@ const CALL_LIMIT_MS = 1_000;
 const HANG_LIMIT_MS = 20_000;
 
 const TOKENS = [
+  "always", "foreach", "end", "repeat", "$a[", "<1-2>", "=(", "&!", ";|", ">!", "${(f)", "${${",
   "if", "then", "elif", "else", "fi", "while", "until", "for", "in", "do", "done", "case", "esac",
   "function", "select", "coproc", "time", "!", "{", "}", "[[", "]]", "((", "))", "(", ")", "$((",
   "$(", "${", "$[", "`", "\\`", "\"", "'", "$'", "$\"", "\\", "\\\n", "\n", "\r\n", "\r", " ", "\t",
   ";", ";;", ";&", ";;&", "&", "&&", "|", "||", "|&", "<", ">", "<<A\n", "<<-A\n", "<<$'A'\n", "A\n", "for ((", "<<<",
-  "<(", ">(", "&>", "2>&1", "cd a", "# shfex-ignore format\n", "# shfex-ignore SH001\n", "read a", "rm -r $a/", "@(", "!(", "a", "a=", "a=(", "a[", "]=", "+=", "$a", "$?", "#", "~",
+  "<(", ">(", "&>", "2>&1", "cd a", "# shfex-ignore format\n", "# shfex-ignore SH001\n", "read a", "rm -r $a/", "@test ", ". ./x\n", "local a", "read b", "eval ", "${!a}", "exit\n", "@(", "!(", "a", "a=", "a=(", "a[", "]=", "+=", "$a", "$?", "#", "~",
   "=~", "==", "-f", "*", "/", ":-", "%%", "é", "😀", "\ud83d", "\0",
 ];
 
@@ -42,7 +43,7 @@ function random(seed) {
   };
 }
 
-const corpus = [...cases, ...cases, fixtures["100 lines"](), fixtures["10 lines"]()];
+const corpus = [...cases, ...cases, ...zshCases, fixtures["100 lines"](), fixtures["10 lines"]()];
 
 /**
  * @param {number} seed
@@ -98,20 +99,20 @@ async function work(seed, seconds) {
         slowest = Math.max(slowest, performance.now() - start);
         return result;
       };
-      for (const posix of [false, true]) {
-        const verdict = String(timed(() => js.verdict(source, posix)));
-        if (timed(() => js.restore(source, posix)) !== source) {
-          throw new Error("the source was not restored");
-        }
-        if (timed(() => wasm.verdict(source, posix)) !== verdict) {
-          throw new Error("backends disagree");
-        }
-        const dialect = posix ? "posix" : "bash";
-        const result = /** @type {import("shfex").LintResult} */ (
-          timed(() => engine.lint(source, { dialect }))
-        );
-        if (result.syntaxValid === verdict.startsWith("error ")) {
-          throw new Error("lint disagrees with the parser");
+      for (const dialect of /** @type {const} */ (["bash", "posix", "bats", "zsh"])) {
+        const options = { dialect, filename: "a", sources: { x: source } };
+        const result = /** @type {import("shfex").LintResult} */ (timed(() => engine.lint(source, options)));
+        if (dialect !== "bats") {
+          const verdict = String(timed(() => js.verdict(source, dialect)));
+          if (timed(() => js.restore(source, dialect)) !== source) {
+            throw new Error("the source was not restored");
+          }
+          if (timed(() => wasm.verdict(source, dialect)) !== verdict) {
+            throw new Error("backends disagree");
+          }
+          if (result.syntaxValid === verdict.startsWith("error ")) {
+            throw new Error("lint disagrees with the parser");
+          }
         }
         for (const lineEnding of /** @type {const} */ (["preserve", "lf"])) {
           // 整形で意味が変わると、内部エラーの例外になる。

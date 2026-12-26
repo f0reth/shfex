@@ -10,6 +10,40 @@
 pub(all) enum Dialect {
   Posix
   Bash
+  /// Bash に `@test "名前" { ... }` を加えたもの。
+  Bats
+  Zsh
+}
+
+///|
+/// 設定や API で使う名前。
+pub fn Dialect::name(self : Dialect) -> String {
+  match self {
+    Posix => "posix"
+    Bash => "bash"
+    Bats => "bats"
+    Zsh => "zsh"
+  }
+}
+
+///|
+pub fn Dialect::from_name(name : String) -> Dialect? {
+  match name {
+    "posix" => Some(Posix)
+    "bash" => Some(Bash)
+    "bats" => Some(Bats)
+    "zsh" => Some(Zsh)
+    _ => None
+  }
+}
+
+///|
+/// 配列、`[[ ]]`、`&>` など、POSIX sh にない構文を持つ。
+pub fn Dialect::is_extended(self : Dialect) -> Bool {
+  match self {
+    Posix => false
+    Bash | Bats | Zsh => true
+  }
 }
 
 ///|
@@ -38,7 +72,7 @@ pub(all) enum TokenKind {
   DoubleQuote
   /// `$"`
   LocaleQuote
-  /// `$name`、`$1`、`$?` など
+  /// `$name`、`$1`、`$?` など。Zsh では `$#name` や `$=name` も含む
   Variable
   Backtick
   /// `${`
@@ -55,7 +89,7 @@ pub(all) enum TokenKind {
   LegacyArithmeticOpen
   /// `<(` または `>(`
   ProcessOpen
-  /// `?(`、`*(`、`+(`、`@(`、`!(`
+  /// `?(`、`*(`、`+(`、`@(`、`!(`。Zsh では `(`
   ExtglobOpen
   LBracket
   RBracket
@@ -113,17 +147,23 @@ pub(all) enum NodeKind {
   SimpleCommand
   Subshell
   BraceGroup
+  /// Zsh の `{ ... } always { ... }`
+  AlwaysClause
   IfClause
   WhileClause
   UntilClause
   ForClause
   ArithmeticForClause
+  /// Zsh の `repeat 3 ...`
+  RepeatClause
   SelectClause
-  /// `do ... done`
+  /// `do ... done`。Zsh の `foreach` では `... end`
   DoGroup
   CaseClause
   CaseItem
   FunctionDefinition
+  /// Bats の `@test "名前" { ... }`
+  TestDefinition
   Coproc
   ArithmeticCommand
   ConditionalCommand

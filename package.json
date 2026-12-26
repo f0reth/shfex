@@ -6,10 +6,11 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "node scripts/build-core.mjs && tsc -p packages/shfex && node scripts/build-vscode.mjs",
-    "check": "moon fmt --check && moon check --target all --deny-warn && tsc -p tests && tsc -p packages/vscode",
+    "build": "node scripts/build-core.mjs && tsc -p packages/shfex && node scripts/build-vscode.mjs && node scripts/build-playground.mjs",
+    "check": "moon fmt --check && moon check --target all --deny-warn && tsc -p tests && tsc -p packages/vscode && tsc -p packages/playground",
     "test": "moon test --target js,wasm-gc && vitest run",
     "test:vscode": "node tests/vscode/run.mjs",
+    "test:playground": "node tests/playground/run.mjs",
     "test:fuzz": "node tests/fuzz/fuzz.mjs",
     "test:corpus": "node tests/compatibility/corpus.mjs",
     "test:proofs": "cd proofs && lake build && node ../tests/proofs/conformance.mjs",
@@ -25,6 +26,7 @@
     "@vscode/vsce": "^4.1.1",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }

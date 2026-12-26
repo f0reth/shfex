@@ -1,6 +1,6 @@
 // 処理するファイルの探索（plan.md の 9章）。
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { extname } from "node:path";
+import { basename, extname } from "node:path";
 import { EXCLUDED_DIRECTORIES, type Ignores } from "../ignore.js";
 import type { Engine, ResolvedConfig } from "../types.js";
 import type { ConfigLoader } from "./config.js";
@@ -15,15 +15,18 @@ export interface Target {
   config: ResolvedConfig;
 }
 
+const SCRIPT =
+  /\.(?:sh|bash|bats|zsh|zsh-theme)$|^\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|zshrc|zshenv|zprofile|zlogin|zlogout)$/;
+
 const SHEBANG_LIMIT = 1024;
 
-/** 先頭が `#!` でなければ undefined。 */
+/** 先頭の行。`#!` か、Zsh の補完関数の `#compdef` か `#autoload` で始まらなければ undefined。 */
 function readShebang(path: string): string | undefined {
   const file = openSync(path, "r");
   try {
     const buffer = Buffer.alloc(SHEBANG_LIMIT);
     const head = buffer.toString("utf8", 0, readSync(file, buffer, 0, SHEBANG_LIMIT, 0));
-    return head.startsWith("#!") ? head.split("\n", 1)[0] : undefined;
+    return /^#(?:!|compdef|autoload)/.test(head) ? head.split("\n", 1)[0] : undefined;
   } finally {
     closeSync(file);
   }
@@ -117,13 +120,14 @@ export class Discovery {
     // 直接指定されたファイルは、そのまま優先する。
     if (this.#targets.has(real)) return;
     const extension = extname(path);
-    const isScript = extension === ".sh" || extension === ".bash";
-    // ほとんどのファイルは、拡張子だけで対象外とわかる。
+    const isScript = SCRIPT.test(basename(path));
+    // ほとんどのファイルは、名前だけで対象外とわかる。
     if (!isScript && extension !== "" && !this.configs.hasConfig(directory)) return;
     const config = this.configs.resolve(path);
     if (!config || config.excluded[this.operation]) return;
     if (!isScript && extension !== "" && !config.included) return;
-    const shebang = readShebang(path);
+    // コアは、`.bats` のファイルでは shebang を見ない。
+    const shebang = path.endsWith(".bats") ? undefined : readShebang(path);
     const isTarget =
       shebang === undefined ? isScript || config.included : this.#isSupportedShebang(shebang);
     if (isTarget) this.#targets.set(real, { path, isExplicit: false, config });

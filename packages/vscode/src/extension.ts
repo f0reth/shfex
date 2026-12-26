@@ -31,7 +31,10 @@ export function activate({ extensionUri, subscriptions }: vscode.ExtensionContex
     vscode.workspace.onDidChangeTextDocument(({ document }) => linter.update(document, "change")),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (SAVED_CONFIG_FILES.test(document.uri.path)) refresh();
-      else linter.update(document, "save");
+      else {
+        linter.update(document, "save");
+        void linter.refreshSourcing(document.uri.path);
+      }
     }),
     vscode.workspace.onDidCloseTextDocument((document) => linter.close(document)),
     vscode.workspace.onDidChangeWorkspaceFolders(refresh),

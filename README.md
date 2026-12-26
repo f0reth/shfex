@@ -2,7 +2,7 @@
 
 MoonBit で開発中の、シェルスクリプト向け Linter / Formatter。設計と予定は [plan.md](plan.md) を参照。
 
-Phase 5（VS Code 拡張機能）までを実装した。使い方は [CLI と JS API](packages/shfex/README.md)、[VS Code 拡張機能](packages/vscode/README.md)を参照。
+Phase 6（変数とファイル間の解析、Bats、Web Playground）までと、Zsh への対応を実装した。ほかの方言の予定は [plan-dialects.md](plan-dialects.md) を参照。使い方は [CLI と JS API](packages/shfex/README.md)、[VS Code 拡張機能](packages/vscode/README.md)を参照。
 
 ## 開発
 
@@ -14,6 +14,7 @@ npm run build   # MoonBit を JS / Wasm GC にビルドし、TypeScript をコ�
 npm run check   # フォーマットと型のチェック
 npm test        # MoonBit と TypeScript のテスト（build の後に実行）
 npm run test:vscode   # 実際の VS Code でのテスト（build の後に実行。初回は VS Code をダウンロードする）
+npm run test:playground   # ブラウザでの Playground のテスト（build の後に実行。初回は npx playwright install が必要）
 npm run test:fuzz -- --seconds 60 --seed 2   # Fuzz Test
 npm run test:corpus   # OSS のスクリプトでの検証（初回はネットワーク接続が必要）
 npm run test:proofs   # Lean 4 による証明の検査と、モデルと実装の比較（build の後に実行）
@@ -29,6 +30,7 @@ npm run bench:cli   # CLI の総実行時間
 | `core/lexer` | Parser が字句モードを指定する Lexer |
 | `core/parser` | Parser |
 | `core/ast` | CST を参照する型付きビュー |
+| `core/semantic` | 変数、スコープ、`source` の解析 |
 | `core/diagnostic`、`core/lint` | 診断とルール |
 | `core/suppression` | 抑制コメント |
 | `core/fix` | 自動修正の選択と適用 |
@@ -37,16 +39,18 @@ npm run bench:cli   # CLI の総実行時間
 | `core/bench` | ベンチマークと Fuzz Test 用の FFI |
 | `packages/shfex` | npm パッケージ。CLI は `src/cli.ts` と `src/cli/` |
 | `packages/vscode` | VS Code 拡張機能 |
-| `benchmarks` | [ベンチマーク](benchmarks/README.md)と結果（[コア](benchmarks/results/2026-12-24-phase3.md)、[CLI](benchmarks/results/2026-12-24-phase4.md)、[VS Code](benchmarks/results/2026-12-25-phase5.md)） |
+| `packages/playground` | Web Playground。`dist` を静的なサイトとして配信する |
+| `benchmarks` | [ベンチマーク](benchmarks/README.md)と結果（[コア](benchmarks/results/2026-12-24-phase3.md)、[CLI](benchmarks/results/2026-12-24-phase4.md)、[VS Code](benchmarks/results/2026-12-25-phase5.md)、[Phase 6](benchmarks/results/2026-12-25-phase6.md)） |
 | `tests/integration` | JS API、CLI、設定のスキーマ、配布物、バックエンドの一致のテスト |
 | `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、変換前後の実行結果の比較、OSS のスクリプトでの検証 |
 | `tests/vscode` | VS Code の Desktop と Web で動くテストと計測 |
+| `tests/playground` | Playground をブラウザで動かすテスト |
 | `tests/fuzz` | Fuzz Test |
 | `proofs`、`tests/proofs` | [Lean 4 による証明](proofs/README.md)と、モデルと実装の比較 |
 
 `bash -n` / `dash -n` との比較は、Bash 5 以降と dash の両方が PATH にある場合だけ実行する。`test:proofs` には [elan](https://github.com/leanprover/elan) が必要。
 
-`test:vscode` は、Web 版では `-- chromium`、`-- firefox`、`-- webkit` を付けて実行する。初回は `npx playwright install` でブラウザをインストールする。
+`test:vscode` は、Web 版では `-- chromium`、`-- firefox`、`-- webkit` を付けて実行する。`test:playground` にも同じ引数を渡せる（既定は Chromium）。初回は `npx playwright install` でブラウザをインストールする。
 
 ## npm への公開
 

@@ -33,7 +33,7 @@ const files =
 
 /** 同じファイルと設定に対する CLI の結果。 */
 function runCli() {
-  const paths = Object.keys(files).filter((path) => path.startsWith("cli/") && /\.(?:sh|bash)$/.test(path));
+  const paths = Object.keys(files).filter((path) => path.startsWith("cli/") && /\.(?:sh|bash|bats)$/.test(path));
   const run = (command, ...args) => {
     const directory = join(temporary, command.join(""));
     cpSync(workspace, directory, { recursive: true });

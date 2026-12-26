@@ -3,7 +3,8 @@ import type { Diagnostic, LintOptions } from "shfex";
 import * as vscode from "vscode";
 import { StoppedError, type EngineClient } from "./client.js";
 import { toRange } from "./edits.js";
-import { ConfigError, type SettingsLoader } from "./settings.js";
+import { Files } from "./files.js";
+import { ConfigError, fileUri, type SettingsLoader } from "./settings.js";
 
 /** 入力が止まってから Lint を始めるまでの時間。 */
 const DEBOUNCE_MS = 150;
@@ -69,8 +70,20 @@ export class Linter implements vscode.Disposable {
     const source = document.getText();
     const config = await this.settings.get(document, "lint");
     if (!config) return undefined;
-    const options = { dialect: config.dialect, rules: config.rules, filename: document.uri.path };
-    const { dialect, syntaxValid, diagnostics } = await this.client.call("lint", source, options);
+    const uri = fileUri(document);
+    const files = new Files(uri);
+    // `__proto__` という名前のファイルも、通常のキーとして扱う。
+    const sources: Record<string, string | null> = Object.create(null);
+    const options = { dialect: config.dialect, rules: config.rules, filename: uri.path, sources };
+    let result = await this.client.call("lint", source, options);
+    while (result.missingSources.length > 0) {
+      const read = async (path: string) => {
+        sources[path] = (await files.readIfExists(path).catch(() => undefined)) ?? null;
+      };
+      await Promise.all(result.missingSources.map(read));
+      result = await this.client.call("lint", source, options);
+    }
+    const { dialect, syntaxValid, diagnostics } = result;
     // CLI の探索と同じく、未対応の方言のファイルは対象外とする。
     if (dialect === null) return undefined;
     const findings = diagnostics.map((diagnostic) => ({ diagnostic, shown: show(diagnostic) }));
@@ -85,6 +98,16 @@ export class Linter implements vscode.Disposable {
     if (run === "onSave" && event === "change") return;
     clearTimeout(this.#timers.get(document));
     this.#timers.set(document, setTimeout(() => void this.#publish(document), event === "change" ? DEBOUNCE_MS : 0));
+  }
+
+  /** `path` のファイルを `source` で読み込む文書をやり直す。 */
+  async refreshSourcing(path: string): Promise<void> {
+    for (const [document, { result }] of this.#results) {
+      const linted = await result.catch(() => undefined);
+      if (this.#results.get(document)?.result !== result || linted?.options.sources?.[path] === undefined) continue;
+      this.#results.delete(document);
+      this.update(document, "save");
+    }
   }
 
   /** 設定やバックエンドが変わった場合に、すべての文書をやり直す。 */

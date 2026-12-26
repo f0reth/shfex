@@ -8,6 +8,18 @@ pub(all) struct Options {
   is_dialect_known : Bool
   /// ルール ID を受け取る。
   is_enabled : (String) -> Bool
+  /// `source` のパスの解決に使う。
+  filename : String?
+  /// `source` で読み込むファイルの内容。存在しなければ None。
+  sources : Map[String, String?]
+}
+
+///|
+pub(all) struct Report {
+  /// 開始位置、コードの順。
+  diagnostics : Array[@diagnostic.Diagnostic]
+  /// 変数の診断を確定するのに必要で、`Options::sources` にないファイル。
+  missing_sources : Array[String]
 }
 
 ///|
@@ -17,8 +29,13 @@ priv struct Context {
   options : Options
   suppressions : @suppression.Suppressions
   diagnostics : Array[@diagnostic.Diagnostic]
+  variables : Variables
+  /// 変数の診断を確定するのに、`source` で読み込むファイルが必要。
+  mut needs_sources : Bool
   /// 処理中のノードの祖先。最後が親。
   ancestors : Array[@syntax.Node]
+  /// 他のシェルから読み込まれるファイル。
+  is_sourced : Bool
   /// errexit が有効だと判断できる（SH005）。
   mut errexit : Bool?
   /// コマンド置換が errexit を引き継ぐ（SH005）。
@@ -48,6 +65,13 @@ let rules : Array[Rule] = [
   { code: "SH013", check: dangerous_rm, },
   { code: "SH014", check: crlf_line_ending, },
   { code: "SH015", check: missing_shebang, },
+  { code: "SH016", check: unused_variable, },
+  { code: "SH017", check: undefined_variable, },
+  { code: "SH018", check: lost_assignment, },
+  { code: "SH019", check: local_outside_function, },
+  { code: "SH020", check: unreachable_command, },
+  { code: "SH021", check: dollar_assignment, },
+  { code: "SH022", check: spaced_assignment, },
 ]
 
 ///|
@@ -55,24 +79,29 @@ let rules : Array[Rule] = [
 const MAX_SYNTAX_ERRORS : Int32 = 20
 
 ///|
-/// 構文エラー、ルール、抑制コメントの診断。開始位置、コードの順に並べる。
+/// 構文エラー、ルール、抑制コメントの診断。
 ///
 /// 構文エラーより後ろは回復後の構造が実際と異なりうるため、構文エラー以外は報告しない。
 pub fn lint(
   source : String,
   parsed : @parser.Parsed,
   options : Options,
-) -> Array[@diagnostic.Diagnostic] {
+) -> Report {
   let suppressions = @suppression.analyze(source, parsed)
+  let is_sourced = is_sourced(source, options)
+  let variables = Variables::analyze(source, parsed, options, is_sourced)
   let context = {
     source,
     parsed,
     options,
     suppressions,
     diagnostics: suppressions.problems.copy(),
+    variables,
+    needs_sources: false,
     ancestors: [],
+    is_sourced,
     errexit: Some(false),
-    inherits_errexit: options.dialect is Posix,
+    inherits_errexit: options.dialect is (Posix | Zsh),
   }
   let enabled = rules.filter(rule => (options.is_enabled)(rule.code))
   context.visit(enabled, parsed.root)
@@ -95,7 +124,24 @@ pub fn lint(
     diagnostics.append(suppressions.unused(source, options.is_enabled))
   }
   diagnostics.sort_by_key(diagnostic => (diagnostic.start, diagnostic.code))
-  diagnostics
+  let missing_sources = match variables.program {
+    Some(program) if context.needs_sources => program.missing
+    _ => []
+  }
+  { diagnostics, missing_sources, }
+}
+
+///|
+/// シェルの起動時の設定、プラグイン、補完関数。
+fn is_sourced(source : String, options : Options) -> Bool {
+  let filename = options.filename.unwrap_or("")
+  // Zsh のプラグインとテーマは、shebang があっても、実行されずに読み込まれる。
+  if options.dialect is Zsh &&
+    (filename.has_suffix(".plugin.zsh") || filename.has_suffix(".zsh-theme")) {
+    return true
+  }
+  !source.has_prefix("#!") &&
+  (options.dialect is Zsh || @dialect.is_startup_file(filename))
 }
 
 ///|

@@ -1,6 +1,6 @@
 // ファイルとパスの共通処理。パスは "/" 区切りの絶対パスで扱う。
 // ディレクトリは末尾の "/" を含まない（ルートは空文字列、ドライブのルートは "C:"）。
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 
 export type ErrorCode =
@@ -76,6 +76,16 @@ export function readText(path: string): string {
     throw toFileError(error);
   }
   return decode(bytes);
+}
+
+/** 通常のファイルでないか、読み取れなければ null。名前付きパイプなどは、読み取りが終わらないことがある。 */
+export function readIfPossible(path: string): string | null {
+  try {
+    if (!statSync(path).isFile()) return null;
+    return readText(path).replace(/^\ufeff/, "");
+  } catch {
+    return null;
+  }
 }
 
 export function writeText(path: string, text: string): void {

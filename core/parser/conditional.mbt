@@ -71,7 +71,11 @@ fn Parser::conditional_primary(self : Parser) -> Unit {
     self.close_paren(opener)
     ignore(self.wrap(checkpoint, ConditionalGroup))
     self.skip_newlines()
+  } else if self.is_zsh() && self.zsh_condition() {
+    ignore(self.wrap(checkpoint, ConditionalUnary))
+    self.skip_newlines()
   } else if self.literal_word(Conditional) is Some(word) &&
+    !self.is_zsh() &&
     is_unary_operator(word) {
     self.push(ConditionalOperator, token.end)
     self.skip_blanks()
@@ -91,12 +95,19 @@ fn Parser::conditional_primary(self : Parser) -> Unit {
 fn Parser::conditional_binary(self : Parser, checkpoint : Int32) -> Unit {
   let token = self.peek(Conditional)
   let is_operator = token.kind is (Less | Great) ||
-    (self.literal_word(Conditional) is Some(word) && is_binary_operator(word))
+    (
+      self.literal_word(Conditional) is Some(word) &&
+      (
+        is_binary_operator(word) ||
+        (self.is_zsh_operator(word) && !(word is ("-a" | "-o")))
+      )
+    )
   guard is_operator else { return }
   let is_regex = self.lexer.text[token.start:token.end] == "=~"
   self.push(ConditionalOperator, token.end)
   self.skip_blanks()
-  if is_regex && !self.at_conditional_end() {
+  // Zsh では、右辺も通常の単語と同じく区切る。
+  if is_regex && !self.is_zsh() && !self.at_conditional_end() {
     self.regex()
   } else {
     self.conditional_word(Word)
@@ -108,8 +119,14 @@ fn Parser::conditional_binary(self : Parser, checkpoint : Int32) -> Unit {
 ///|
 /// 演算子の後では、`!(` は否定ではなく extglob になる。
 fn Parser::conditional_word(self : Parser, mode : @lexer.Mode) -> Unit {
+  if self.is_zsh() {
+    self.skip_newlines()
+  }
   if self.at_conditional_end() || !self.word(mode) {
     self.expected("an operand")
+  }
+  if self.is_zsh() {
+    self.skip_newlines()
   }
 }
 

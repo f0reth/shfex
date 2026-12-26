@@ -14,7 +14,9 @@ fn Printer::node(self : Printer, node : @syntax.Node) -> Unit {
     }
     CaseClause => self.case_clause(node)
     FunctionDefinition => self.function_definition(node)
-    ForClause | SelectClause | ArithmeticForClause => self.for_clause(node)
+    TestDefinition => self.test_definition(node)
+    ForClause | SelectClause | ArithmeticForClause | RepeatClause =>
+      self.for_clause(node)
     ArithmeticCommand => self.arithmetic_command(node)
     ConditionalCommand => self.conditional_command(node)
     Coproc =>
@@ -110,7 +112,19 @@ fn Printer::block(
   }
   let break_ : Break = if is_block { Split } else { Join }
   let needs_separator = self.statements(list, glue, break_)
-  let glue = if !is_list { "" } else if needs_separator { "; " } else { " " }
+  // Zsh の `{ echo a}}` は `a}` を出力する。空白を加えると、`a` の後で閉じてしまう。
+  let is_attached = self.dialect is Zsh &&
+    is_list &&
+    self.last_end == close.start() &&
+    self.source[self.last_end - 1] == '}'
+  let glue = if !is_list || is_attached {
+    ""
+  } else if needs_separator {
+    "; "
+  } else {
+    " "
+  }
+  let break_ : Break = if is_attached { Join } else { break_ }
   ignore(self.gap(close.start(), glue, break_, indent=outer))
   self.indent = outer
 }
@@ -144,22 +158,36 @@ fn Printer::compound(self : Printer, node : @syntax.Node) -> Unit {
   for i, child in children {
     match child {
       Node({ kind: List, .. } as list) => {
-        guard children.get(i + 1) is Some(close) else {
+        // Zsh では、区切りのない `if (( a )) b` や `if [[ a ]] { b }` も書ける。
+        guard children.get(i + 1) is Some(close) &&
+          !(close is Node({ kind: List | BraceGroup, .. })) else {
           ignore(self.statements(list, " ", Keep))
           continue
         }
         let is_parenthesized = close is Token({ kind: RParen, .. })
+        if node.kind is Subshell && significant(list).is_empty() {
+          // Zsh では、`()` は関数の始まりになる。
+          ignore(self.gap(close.start(), " ", Join))
+          continue
+        }
         // `((` は算術式の始まりと区別できない。
         let starts_with_paren = significant(list) is [first, ..] &&
           self.source[first.start()] == '('
         self.block(
           list,
           close,
-          glue=if is_parenthesized && !starts_with_paren { "" } else { " " },
+          glue=if i == 0 {
+            // Zsh の `foreach x in a b; c; end`
+            "; "
+          } else if is_parenthesized && !starts_with_paren {
+            ""
+          } else {
+            " "
+          },
           is_list=!is_parenthesized,
         )
       }
-      Node({ kind: Redirect, .. }) => {
+      Node({ kind: Redirect, .. }) if i > 0 => {
         ignore(
           self.gap(
             child.start(),
@@ -170,7 +198,17 @@ fn Printer::compound(self : Printer, node : @syntax.Node) -> Unit {
         )
         self.element(child)
       }
-      _ => self.element(child)
+      _ => {
+        // リストの後ろの空白は出力済み。
+        if i > 0 &&
+          (
+            child is Node({ kind: BraceGroup, .. }) ||
+            !(children[i - 1] is Node({ kind: List, .. }))
+          ) {
+          ignore(self.gap(child.start(), " ", Join))
+        }
+        self.element(child)
+      }
     }
   }
 }
@@ -217,10 +255,16 @@ fn Printer::redirect(self : Printer, node : @syntax.Node) -> Unit {
       }
       Node(target) => {
         let text = self.source[target.start:target.end]
-        // 空白を除くと、`<<(` や `<<-` のような別の演算子になる。
-        let needs_space = text.has_prefix("<(") ||
+        // 空白を除くと、`<<(` や `<<-`、Zsh の `<<1-10>` のような別の演算子になる。
+        let needs_space = text.has_prefix("<") ||
           text.has_prefix(">(") ||
-          (operator is Some(DLess) && text.has_prefix("-"))
+          (operator is Some(DLess) && text.has_prefix("-")) ||
+          // Zsh では、`>(`、`<=(`、`>!` になる。
+          (
+            self.dialect is Zsh &&
+            !(operator is Some(DLess | DLessDash)) &&
+            ["(", "=(", "!"].any(prefix => text.has_prefix(prefix))
+          )
         let glue = if needs_space { " " } else { "" }
         ignore(self.gap(target.start, glue, Join))
         self.node(target)
@@ -324,6 +368,8 @@ fn Printer::chain(self : Printer, node : @syntax.Node, inner : Int32) -> Unit {
 
 ///|
 /// 本体の直前の空白を出力する。`do` と `{` は前の行の末尾に置く。
+///
+/// Zsh では、`for x (a b) { ... }` のように、本体の前に区切りがなくてもよい。
 fn Printer::for_clause(self : Printer, node : @syntax.Node) -> Unit {
   let is_arithmetic = node.kind is ArithmeticForClause
   let children = significant(node)
@@ -338,21 +384,36 @@ fn Printer::for_clause(self : Printer, node : @syntax.Node) -> Unit {
         self.raw(start, children[i].end())
       }
       Node({ kind: DoGroup | BraceGroup as kind, .. } as body) => {
-        let glue = if is_arithmetic && kind is BraceGroup { " " } else { "; " }
-        ignore(self.gap(body.start, glue, Join))
+        let is_foreach = kind is DoGroup &&
+          body.children is [Node({ kind: List, .. }), ..]
+        if !is_foreach {
+          let is_separated = kind is DoGroup ||
+            (!is_arithmetic && self.is_separated(body.start))
+          let glue = if is_separated { "; " } else { " " }
+          ignore(self.gap(body.start, glue, Join))
+        }
         self.node(body)
+      }
+      Node({ kind: List, .. } as body) => {
+        let outer = self.indent
+        self.indent = outer + 1
+        let glue = if self.is_separated(body.start) { "; " } else { " " }
+        ignore(self.statements(body, glue, Keep))
+        self.indent = outer
+      }
+      Token({ kind: RParen, start, .. }) as child => {
+        ignore(self.gap(start, "", Keep))
+        self.element(child)
       }
       child => {
         if i > 0 {
           let break_ : Break = if child is Node(_) { Keep } else { Join }
-          ignore(
-            self.gap(
-              child.start(),
-              self.element_glue(child.start()),
-              break_,
-              indent=self.indent + 1,
-            ),
-          )
+          let glue = if children[i - 1] is Token({ kind: LParen, .. }) {
+            ""
+          } else {
+            self.element_glue(child.start())
+          }
+          ignore(self.gap(child.start(), glue, break_, indent=self.indent + 1))
         }
         self.element(child)
       }
@@ -362,30 +423,39 @@ fn Printer::for_clause(self : Printer, node : @syntax.Node) -> Unit {
 }
 
 ///|
+/// 未出力の範囲のうち、`next` より前に `;` か改行がある。
+fn Printer::is_separated(self : Printer, next : Int32) -> Bool {
+  self.upcoming(next).any(item => item is Token({ kind: Semi | Newline, .. }))
+}
+
+///|
 fn Printer::arithmetic_command(self : Printer, node : @syntax.Node) -> Unit {
-  let children = significant(node)
-  let mut end = node.start
-  for child in children {
+  let mut opener = node.start
+  for child in significant(node) {
     match child {
-      Node({ kind: Redirect, .. } as redirect) => {
-        if self.last_end < end {
-          self.raw(node.start, end)
+      // Zsh では、`>a ((1))` のように前にも置ける。
+      Node({ kind: Redirect, start, .. } as redirect) => {
+        if start > node.start {
+          ignore(
+            self.gap(
+              start,
+              self.element_glue(start),
+              Keep,
+              indent=self.indent + 1,
+            ),
+          )
         }
-        ignore(
-          self.gap(
-            redirect.start,
-            self.element_glue(redirect.start),
-            Keep,
-            indent=self.indent + 1,
-          ),
-        )
         self.node(redirect)
       }
-      child => end = child.end()
+      Token({ kind: ArithmeticOpen, start, .. }) => {
+        if start > node.start {
+          ignore(self.gap(start, " ", Keep, indent=self.indent + 1))
+        }
+        opener = start
+      }
+      Token({ kind: ArithmeticClose, end, .. }) => self.raw(opener, end)
+      _ => ()
     }
-  }
-  if self.last_end < end {
-    self.raw(node.start, end)
   }
 }
 
@@ -439,12 +509,19 @@ fn Printer::function_definition(self : Printer, node : @syntax.Node) -> Unit {
       let glue = match child {
         // `$ ()` の空白を除くと、コマンド置換になる。
         Token({ kind: LParen, .. }) =>
-          if self.source[previous.end() - 1] == '$' {
+          if self.source[previous.end() - 1] == '$' ||
+            previous is Token({ kind: Keyword, .. }) {
             " "
           } else {
             ""
           }
         Token({ kind: RParen, .. }) => ""
+        Node({ kind: Word | Redirect | BraceGroup, .. }) => " "
+        // Zsh の `function f; a` や `function f; (a)` で、本体が 2 つ目の名前にならないようにする。
+        // Bash では、ここに `;` を置けない。
+        Node({ start, .. }) if self.dialect is Zsh &&
+          !(previous is Token({ kind: RParen, .. })) &&
+          self.is_separated(start) => "; "
         _ => " "
       }
       ignore(self.gap(child.start(), glue, Join))
@@ -452,6 +529,38 @@ fn Printer::function_definition(self : Printer, node : @syntax.Node) -> Unit {
     self.element(child)
     previous = Some(child)
   }
+}
+
+///|
+/// Bats は、行内で最後の、空白に続く `{` を本体の始まりとみなす。`@test` の行にそのような `{` を
+/// 加えないよう、本体が同じ行から始まり、ほかにも `{` を含むなら、原文のまま出力する。
+fn Printer::test_definition(self : Printer, node : @syntax.Node) -> Unit {
+  for i, child in significant(node) {
+    if i > 0 {
+      ignore(self.gap(child.start(), " ", Join))
+    }
+    if child is Node(body) && self.has_inline_brace(body) {
+      self.raw(body.start, body.end)
+    } else {
+      self.element(child)
+    }
+  }
+}
+
+///|
+/// `{` と同じ行から始まるテストの本体に、`${` 以外の `{` がある。
+fn Printer::has_inline_brace(self : Printer, body : @syntax.Node) -> Bool {
+  guard body.children is [Token(opener), Node(list), ..] &&
+    significant(list) is [first, ..] &&
+    !self.source[opener.end:first.start()].contains("\n") else {
+    return false
+  }
+  for i in opener.end..<body.end {
+    if self.source[i] == '{' && self.source[i - 1] != '$' {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -473,6 +582,8 @@ fn Printer::case_clause(self : Printer, node : @syntax.Node) -> Unit {
     })
   let break_ : Break = if is_multiline { Split } else { Join }
   let mut glue = " "
+  // `case`、`in`、`esac` の順に現れる。Zsh では `{` と `}` のこともある。
+  let mut keywords = 0
   for i, child in children {
     match child {
       Node({ kind: CaseItem, .. } as item) => {
@@ -491,7 +602,8 @@ fn Printer::case_clause(self : Printer, node : @syntax.Node) -> Unit {
         self.element(child)
       }
       Token({ kind: Keyword, start, .. }) => {
-        if self.source[start:].has_prefix("esac") {
+        keywords += 1
+        if keywords == 3 {
           ignore(self.gap(start, glue, break_))
         } else if i > 0 {
           ignore(self.gap(start, " ", Join))

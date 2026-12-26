@@ -18,7 +18,10 @@ pub(all) enum Command {
   ArithmeticFor(ArithmeticFor)
   Case(CaseClause)
   Function(FunctionDefinition)
+  Test(TestDefinition)
   Coproc(Coproc)
+  Repeat(RepeatClause)
+  Always(AlwaysClause)
   Arithmetic(ArithmeticCommand)
   Conditional(ConditionalCommand)
 }
@@ -57,6 +60,12 @@ pub(all) struct Loop(@syntax.Node)
 pub(all) struct ForClause(@syntax.Node)
 
 ///|
+pub(all) struct RepeatClause(@syntax.Node)
+
+///|
+pub(all) struct AlwaysClause(@syntax.Node)
+
+///|
 pub(all) struct ArithmeticFor(@syntax.Node)
 
 ///|
@@ -67,6 +76,9 @@ pub(all) struct CaseItem(@syntax.Node)
 
 ///|
 pub(all) struct FunctionDefinition(@syntax.Node)
+
+///|
+pub(all) struct TestDefinition(@syntax.Node)
 
 ///|
 pub(all) struct Coproc(@syntax.Node)
@@ -175,8 +187,11 @@ pub fn Command::from_node(node : @syntax.Node) -> Command? {
     ForClause => Some(For(ForClause(node)))
     SelectClause => Some(Select(ForClause(node)))
     ArithmeticForClause => Some(ArithmeticFor(ArithmeticFor(node)))
+    RepeatClause => Some(Repeat(RepeatClause(node)))
+    AlwaysClause => Some(Always(AlwaysClause(node)))
     CaseClause => Some(Case(CaseClause(node)))
     FunctionDefinition => Some(Function(FunctionDefinition(node)))
+    TestDefinition => Some(Test(TestDefinition(node)))
     Coproc => Some(Coproc(Coproc(node)))
     ArithmeticCommand => Some(Arithmetic(ArithmeticCommand(node)))
     ConditionalCommand => Some(Conditional(ConditionalCommand(node)))
@@ -320,21 +335,33 @@ pub fn Block::redirects(self : Block) -> Array[Redirect] {
 }
 
 ///|
+/// 条件と本体。Zsh では、本体が `{ ... }` のこともある。
+fn blocks(node : @syntax.Node) -> Array[List] {
+  node.children.filter_map(child => {
+    match child {
+      Node({ kind: List, .. } as node) => Some(List(node))
+      Node({ kind: DoGroup | BraceGroup, .. } as node) => Some(first_list(node))
+      _ => None
+    }
+  })
+}
+
+///|
 /// `if` と `elif` の条件と本体。
 pub fn IfClause::branches(self : IfClause) -> Array[(List, List)] {
-  let lists = nodes(self.0, List)
+  let lists = blocks(self.0)
   let branches = []
   for i = 0; i + 1 < lists.length(); i = i + 2 {
-    branches.push((List(lists[i]), List(lists[i + 1])))
+    branches.push((lists[i], lists[i + 1]))
   }
   branches
 }
 
 ///|
 pub fn IfClause::else_body(self : IfClause) -> List? {
-  let lists = nodes(self.0, List)
+  let lists = blocks(self.0)
   if lists.length() % 2 == 1 {
-    lists.last().map(node => List(node))
+    lists.last()
   } else {
     None
   }
@@ -346,14 +373,9 @@ pub fn IfClause::redirects(self : IfClause) -> Array[Redirect] {
 }
 
 ///|
-/// `do ... done` または `{ ...; }` の内側。
+/// `do ... done`、`{ ...; }`、または Zsh の 1 つのコマンドの内側。
 fn loop_body(node : @syntax.Node) -> List {
-  for child in node.children {
-    if child is Node({ kind: DoGroup | BraceGroup, .. } as body) {
-      return first_list(body)
-    }
-  }
-  first_list(node)
+  blocks(node).last().unwrap_or(first_list(node))
 }
 
 ///|
@@ -372,20 +394,29 @@ pub fn Loop::redirects(self : Loop) -> Array[Redirect] {
 }
 
 ///|
-pub fn ForClause::name(self : ForClause) -> Word? {
-  first_node(self.0, Word).map(node => Word(node))
+/// 変数名。Zsh では複数になりうる。
+pub fn ForClause::names(self : ForClause) -> Array[Word] {
+  let names = []
+  for child in self.0.children {
+    match child {
+      Node({ kind: Word, .. } as word) => names.push(Word(word))
+      Token({ kind: Keyword | LParen, .. }) if !names.is_empty() => break
+      _ => ()
+    }
+  }
+  names
 }
 
 ///|
-/// `in` に続く単語。`in` がなければ None。
+/// `in` か `(` に続く単語。どちらもなければ None。
 pub fn ForClause::words(self : ForClause) -> Array[Word]? {
-  let has_in = self.0.children
-    .iter()
-    .filter(child => child is Token({ kind: Keyword, .. }))
-    .count() >
-    1
-  if has_in {
-    Some(words(self.0)[1:].to_owned())
+  let markers = self.0.children.filter(child => {
+    child is Token({ kind: Keyword | LParen, .. })
+  })
+  // 先頭は `for` か `select`。
+  let has_words = markers.length() > 1
+  if has_words {
+    Some(words(self.0)[self.names().length():].to_owned())
   } else {
     None
   }
@@ -398,6 +429,32 @@ pub fn ForClause::body(self : ForClause) -> List {
 
 ///|
 pub fn ForClause::redirects(self : ForClause) -> Array[Redirect] {
+  redirects(self.0)
+}
+
+///|
+pub fn RepeatClause::count(self : RepeatClause) -> Word? {
+  first_node(self.0, Word).map(node => Word(node))
+}
+
+///|
+pub fn RepeatClause::body(self : RepeatClause) -> List {
+  loop_body(self.0)
+}
+
+///|
+pub fn RepeatClause::redirects(self : RepeatClause) -> Array[Redirect] {
+  redirects(self.0)
+}
+
+///|
+/// 本体と、`always` の後のブロック。
+pub fn AlwaysClause::bodies(self : AlwaysClause) -> Array[List] {
+  blocks(self.0)
+}
+
+///|
+pub fn AlwaysClause::redirects(self : AlwaysClause) -> Array[Redirect] {
   redirects(self.0)
 }
 
@@ -467,12 +524,47 @@ pub fn CaseItem::terminator(self : CaseItem) -> @syntax.Token? {
 }
 
 ///|
-pub fn FunctionDefinition::name(self : FunctionDefinition) -> Word? {
-  first_node(self.0, Word).map(node => Word(node))
+/// 名前。Zsh では複数のことも、その場で実行する関数で 1 つもないこともある。
+pub fn FunctionDefinition::names(self : FunctionDefinition) -> Array[Word] {
+  let names = []
+  for child in self.0.children {
+    match child {
+      Node({ kind: Word, .. } as word) => names.push(Word(word))
+      // 本体の後ろの単語は、その場で実行する関数の引数。
+      Node(_) => break
+      Token(_) => ()
+    }
+  }
+  names
 }
 
 ///|
 pub fn FunctionDefinition::body(self : FunctionDefinition) -> Command? {
+  commands(self.0).last()
+}
+
+///|
+/// その場で実行する Zsh の関数の引数。
+pub fn FunctionDefinition::arguments(self : FunctionDefinition) -> Array[Word] {
+  words(self.0)[self.names().length():].to_owned()
+}
+
+///|
+/// その場で実行する Zsh の関数のリダイレクト。
+pub fn FunctionDefinition::redirects(
+  self : FunctionDefinition,
+) -> Array[Redirect] {
+  redirects(self.0)
+}
+
+///|
+/// 引用符を含む、原文のままの名前。
+pub fn TestDefinition::name(self : TestDefinition) -> @syntax.Token? {
+  first_token(self.0, kind => kind is Name)
+}
+
+///|
+pub fn TestDefinition::body(self : TestDefinition) -> Command? {
   commands(self.0).last()
 }
 
@@ -626,7 +718,7 @@ pub fn ParameterExpansion::prefix(self : ParameterExpansion) -> @syntax.Token? {
   for child in self.0.children {
     match child {
       Token({ kind: ParameterOperator, .. } as token) => return Some(token)
-      Token({ kind: Name, .. }) => return None
+      Token({ kind: Name, .. }) | Node(_) => return None
       _ => ()
     }
   }
@@ -637,6 +729,19 @@ pub fn ParameterExpansion::prefix(self : ParameterExpansion) -> @syntax.Token? {
 /// 不正な展開（実行時の bad substitution）では None。
 pub fn ParameterExpansion::name(self : ParameterExpansion) -> @syntax.Token? {
   first_token(self.0, kind => kind is Name)
+}
+
+///|
+/// Zsh の `${${name}...}` のように、名前の代わりに置かれた展開。
+pub fn ParameterExpansion::nested(self : ParameterExpansion) -> @syntax.Node? {
+  for child in self.0.children {
+    match child {
+      Token({ kind: ParameterOpen | ParameterOperator, .. }) => ()
+      Node(node) if !(node.kind is (Word | Subscript)) => return Some(node)
+      _ => break
+    }
+  }
+  None
 }
 
 ///|
@@ -656,7 +761,7 @@ pub fn ParameterExpansion::operator(
     match child {
       Token({ kind: ParameterOperator, .. } as token) if named =>
         return Some(token)
-      Token({ kind: Name, .. }) => named = true
+      Token({ kind: Name, .. }) | Node(_) => named = true
       _ => ()
     }
   }

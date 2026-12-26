@@ -8,12 +8,12 @@ import { isIgnored, isInExcludedDirectory } from "./ignore.js";
 /** 設定に誤りがあり、文書を処理できない。 */
 export class ConfigError extends Error {}
 
-/** VS Code では Zsh や Fish なども "shellscript" になるが、方言は名前からは判定されない。 */
+/** VS Code では Ksh や Fish なども "shellscript" になるが、未対応の方言は名前からは判定されない。 */
 const OTHER_SHELL =
-  /\.(?:zsh(?:rc|env|-theme)?|z(?:profile|login|logout)|fish|[a-z]*ksh(?:rc)?|t?csh(?:rc)?|yashrc|yash_profile)$/i;
+  /\.(?:fish|[a-z]*ksh(?:rc)?|t?csh(?:rc)?|yashrc|yash_profile)$/i;
 
 /** 文書のファイル。無題の文書は、ワークスペースフォルダーの直下にあるものとする。 */
-function fileUri({ uri, isUntitled }: vscode.TextDocument): vscode.Uri {
+export function fileUri({ uri, isUntitled }: vscode.TextDocument): vscode.Uri {
   if (!isUntitled) return uri;
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
   // 保存先が決まっている文書は、絶対パスを持つ。

@@ -68,6 +68,8 @@ def detect (text : Array Nat) : String :=
     | none => "none"
     | some .posix => "posix"
     | some .bash => "bash"
+    | some .bats => "bats"
+    | some .zsh => "zsh"
     | some (.unsupported start stop) => s!"{start}:{stop}"
   "|".intercalate (detected ::
     (Dialect.shebangOptions text).map fun (start, stop) => unitsText (slice text start stop))

@@ -2,7 +2,15 @@
 /// SH012: `local x=$(cmd)` のように、宣言の終了コードがコマンドの終了コードを隠す代入。
 fn masked_exit_status(context : Context, node : @syntax.Node) -> Unit {
   guard context.command_name(node)
-    is Some("local" | "export" | "declare" | "typeset" | "readonly" as name) else {
+    is Some(
+      "local"
+      | "export"
+      | "declare"
+      | "typeset"
+      | "readonly"
+      | "integer"
+      | "float" as name,
+    ) else {
     return
   }
   for argument in @ast.SimpleCommand(node).arguments() {

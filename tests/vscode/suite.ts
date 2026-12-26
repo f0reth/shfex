@@ -140,7 +140,7 @@ const tests: Record<string, () => Promise<void>> = {
   async "lints while typing, and clears the result on close"() {
     const document = await open("defaults/typing.sh");
     const edit = new vscode.WorkspaceEdit();
-    edit.insert(document.uri, new vscode.Position(1, 0), "echo $a\n");
+    edit.insert(document.uri, new vscode.Position(1, 0), "echo $1\n");
     await vscode.workspace.applyEdit(edit);
     await eventually(() => equal(codes(document), ["SH001"]));
     await vscode.commands.executeCommand("workbench.action.files.revert");
@@ -171,7 +171,7 @@ const tests: Record<string, () => Promise<void>> = {
   async "suppression comments"() {
     const document = await vscode.workspace.openTextDocument({
       language: "shellscript",
-      content: "#!/bin/sh\necho $a\nrun \\\n  $b \\\n  c\ncat <<EOF\n$(echo $c)\nEOF\n",
+      content: "#!/bin/sh\necho $1\nrun \\\n  $2 \\\n  c\ncat <<EOF\n$(echo $3)\nEOF\n",
     });
     await vscode.window.showTextDocument(document);
     await eventually(() => equal(codes(document), ["SH001", "SH001", "SH001"]));
@@ -184,7 +184,7 @@ const tests: Record<string, () => Promise<void>> = {
     await apply(await actions(document, point(1, 6), "quickfix"), "Ignore SH001 for this line");
     equal(
       document.getText(),
-      "#!/bin/sh\necho $a # shfex-ignore SH001\n# shfex-ignore SH001\nrun \\\n  $b \\\n  c\ncat <<EOF\n$(echo $c)\nEOF\n",
+      "#!/bin/sh\necho $1 # shfex-ignore SH001\n# shfex-ignore SH001\nrun \\\n  $2 \\\n  c\ncat <<EOF\n$(echo $3)\nEOF\n",
     );
     await eventually(() => equal(codes(document), ["SH001"]));
     await apply(await actions(document, point(7, 8), "quickfix"), "Ignore SH001 for this file");
@@ -226,7 +226,7 @@ const tests: Record<string, () => Promise<void>> = {
   },
 
   async "scripts of other shells are skipped"() {
-    const document = await open("defaults/a.zsh");
+    const document = await open("defaults/a.fish");
     equal(document.languageId, "shellscript");
     await sleep(300);
     equal(codes(document), []);
@@ -265,6 +265,18 @@ const tests: Record<string, () => Promise<void>> = {
     await eventually(() => equal(codes(document), ["SH001"]));
   },
 
+  async "changes to sourced files are reflected"() {
+    const document = await open("sourcing/a.sh");
+    await sleep(300);
+    equal(codes(document), []);
+    const library = await open("sourcing/lib.sh");
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(library.uri, new vscode.Range(1, 0, 1, 4), "other");
+    await vscode.workspace.applyEdit(edit);
+    await library.save();
+    await eventually(() => equal(codes(document), ["SH017"]));
+  },
+
   async "lint.run"() {
     const document = await open("config/a.sh");
     try {
@@ -274,7 +286,7 @@ const tests: Record<string, () => Promise<void>> = {
       await set("shfex", "lint.run", "onSave");
       await eventually(() => equal(codes(document), ["SH001"]));
       const edit = new vscode.WorkspaceEdit();
-      edit.insert(document.uri, new vscode.Position(2, 0), "echo $b\n");
+      edit.insert(document.uri, new vscode.Position(2, 0), "echo $2\n");
       await vscode.workspace.applyEdit(edit);
       await sleep(400);
       equal(codes(document), ["SH001"]);

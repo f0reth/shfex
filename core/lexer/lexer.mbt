@@ -216,6 +216,9 @@ fn Lexer::expansion(
   if self.char(offset) == '`' {
     return Some((Backtick, offset + 1))
   }
+  if self.dialect is Zsh && self.zsh_variable_end(offset) is Some(end) {
+    return Some((Variable, end))
+  }
   let next = self.char(offset + 1)
   match next {
     '(' =>
@@ -229,7 +232,8 @@ fn Lexer::expansion(
         ' ' | '\t' | '\r' | '\n' | '|' => Some((BraceCommandOpen, offset + 2))
         _ => Some((ParameterOpen, offset + 2))
       }
-    '[' if self.dialect is Bash => Some((LegacyArithmeticOpen, offset + 2))
+    '[' if self.dialect.is_extended() =>
+      Some((LegacyArithmeticOpen, offset + 2))
     '@' | '*' | '#' | '?' | '-' | '$' | '!' | '0'..<='9' =>
       Some((Variable, offset + 2))
     _ if is_name_start(next) => Some((Variable, self.name_end(offset + 1)))
@@ -242,7 +246,7 @@ fn Lexer::expansion(
 fn Lexer::dollar(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
   match self.char(offset + 1) {
     '\'' => self.ansi_quoted(offset)
-    '"' if self.dialect is Bash => (LocaleQuote, offset + 2)
+    '"' if self.dialect.is_extended() => (LocaleQuote, offset + 2)
     _ => self.expansion(offset).unwrap_or((Literal, offset + 1))
   }
 }
@@ -254,14 +258,16 @@ fn Lexer::operator(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
   let third = self.char(offset + 2)
   let (kind, length) : (@syntax.TokenKind, Int32) = match
     (self.char(offset), second, third) {
+    _ if self.dialect is Zsh && self.zsh_operator(offset) is Some(operator) =>
+      operator
     (';', ';', '&') => (SemiSemiAnd, 3)
     (';', ';', _) => (SemiSemi, 2)
     (';', '&', _) => (SemiAnd, 2)
     (';', _, _) => (Semi, 1)
     ('&', '&', _) => (AndAnd, 2)
     // POSIX sh では `echo &>f` は「`echo &` と `>f`」になる。
-    ('&', '>', '>') if self.dialect is Bash => (AndDGreat, 3)
-    ('&', '>', _) if self.dialect is Bash => (AndGreat, 2)
+    ('&', '>', '>') if self.dialect.is_extended() => (AndDGreat, 3)
+    ('&', '>', _) if self.dialect.is_extended() => (AndGreat, 2)
     ('&', _, _) => (And, 1)
     ('|', '|', _) => (PipePipe, 2)
     ('|', '&', _) => (PipeAnd, 2)
@@ -286,6 +292,7 @@ fn Lexer::operator(self : Lexer, offset : Int32) -> (@syntax.TokenKind, Int32) {
 /// extglob の開始。コマンドの先頭では、`f+()` のような関数名と区別するため、
 /// 直後が `)` なら含めない。
 fn Lexer::is_extglob(self : Lexer, offset : Int32, mode : Mode) -> Bool {
+  !(self.dialect is Zsh) &&
   self.char(offset + 1) == '(' &&
   !(mode is Command && self.char(offset + 2) == ')')
 }
@@ -298,7 +305,9 @@ fn Lexer::io_prefix(
 ) -> (@syntax.TokenKind, Int32)? {
   let (kind, end) : (@syntax.TokenKind, Int32) = if self.char(offset) == '{' {
     let name = self.name_end(offset + 1)
-    guard self.dialect is Bash && name > offset + 1 && self.char(name) == '}' else {
+    guard self.dialect.is_extended() &&
+      name > offset + 1 &&
+      self.char(name) == '}' else {
       return None
     }
     (IoVariable, name + 1)
@@ -318,6 +327,9 @@ fn Lexer::unquoted(
   offset : Int32,
   mode : Mode,
 ) -> (@syntax.TokenKind, Int32) {
+  if self.dialect is Zsh && self.zsh_unquoted(offset, mode) is Some(token) {
+    return token
+  }
   match self.char(offset) {
     ' ' | '\t' => return self.blank(offset)
     '\n' => return (Newline, offset + 1)
@@ -329,6 +341,9 @@ fn Lexer::unquoted(
     '`' => return (Backtick, offset + 1)
     '<' | '>' if self.char(offset + 1) == '(' =>
       return (ProcessOpen, offset + 2)
+    '<' if self.dialect is Zsh &&
+      !(mode is Command) &&
+      self.numeric_glob_end(offset) is Some(_) => ()
     '<' | '>' | ';' | '&' | '|' | '(' | ')' => return self.operator(offset)
     '#' if !(mode is WordPart) => return self.comment(offset)
     '0'..<='9' | '{' if mode is (Command | Word) =>
@@ -343,9 +358,15 @@ fn Lexer::unquoted(
       return (ExtglobOpen, offset + 2)
     _ => ()
   }
-  let mut end = offset + 1
+  let mut end = if self.dialect is Zsh {
+    self.numeric_glob_end(offset).unwrap_or(offset + 1)
+  } else {
+    offset + 1
+  }
   while end < self.limit {
     match self.char(end) {
+      '<' if self.dialect is Zsh && self.numeric_glob_end(end) is Some(glob) =>
+        end = glob
       ' '
       | '\t'
       | '\n'
@@ -365,6 +386,9 @@ fn Lexer::unquoted(
       '?' | '*' | '+' | '@' | '!' if self.is_extglob(end, mode) => break
       _ => end += 1
     }
+  }
+  if self.dialect is Zsh && mode is (Command | Conditional) {
+    end = self.before_closing_brace(offset, end)
   }
   (Literal, end)
 }

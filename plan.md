@@ -126,7 +126,7 @@ Wasm GC が常に JS より高速とは仮定しない。auto の既定は、次
 shfex/
 ├── core/
 │   ├── syntax/ dialect/ lexer/ parser/ ast/ diagnostic/ semantic/
-│   ├── lint/           # 1 ルール 1 ファイル
+│   ├── lint/           # 1 ルール 1 ファイル。変数を使うルールは semantic/ の結果を報告する
 │   ├── format/ fix/ config/
 │   ├── api/            # moon.pkg, api.mbt
 │   └── bench/          # ベンチマークと Fuzz Test 用の FFI。npm には含めない
@@ -135,11 +135,12 @@ shfex/
 │   │   ├── src/        # engine.ts, loader.ts, types.ts, ignore.ts, node.ts, browser.ts, cli.ts, cli/
 │   │   ├── dist/       # core.js, core.wasm
 │   │   └── schema.json, package.json
-│   └── vscode/
-│       ├── src/        # extension.ts, diagnostics.ts, formatter.ts, actions.ts, settings.ts, client.ts, worker.ts など
-│       └── package.json
+│   ├── vscode/
+│   │   ├── src/        # extension.ts, diagnostics.ts, formatter.ts, actions.ts, settings.ts, client.ts, worker.ts など
+│   │   └── package.json
+│   └── playground/     # index.html, style.css, src/main.ts。静的なサイト
 ├── benchmarks/         # fixtures/, results/, benchmark.mjs, README.md
-├── tests/              # integration/, compatibility/, vscode/, fuzz/
+├── tests/              # integration/, compatibility/, vscode/, playground/, fuzz/, proofs/
 ├── scripts/
 ├── .github/workflows/
 └── moon.mod, package.json, README.md, plan.md, LICENSE
@@ -168,7 +169,7 @@ pub fn resolve_config(request : String) -> String
 - `options`、`request` と戻り値は JSON 文字列とし、形式は「8. JS / TypeScript API」の型に対応させる。
 - 構文エラーは例外ではなく戻り値で表す。
 - 不正なオプションは `{"error": "..."}` で返し、Runtime Layer が `TypeError` に変換する。内部エラーは `{"internalError": "..."}` で返し、`Error` に変換する。
-- 各関数は状態を持たず、呼び出しごとにソースを解析する。呼び出し間で構文木を共有する API は初期段階では提供しない（16章）。
+- 各関数は状態を持たず、呼び出しごとにソースを解析する。呼び出し間で構文木を共有する API は提供しない（16章）。
 - JSON のコストを計測し、問題になる場合だけ別形式を検討する。
 
 ### moon.pkg
@@ -224,7 +225,7 @@ else console.error(result.diagnostics);
 
 ```typescript
 type Backend = "auto" | "js" | "wasm";
-type ResolvedDialect = "posix" | "bash";
+type ResolvedDialect = "posix" | "bash" | "bats" | "zsh";
 type Dialect = "auto" | ResolvedDialect;
 type LineEnding = "preserve" | "lf";
 interface EngineOptions { backend?: Backend }
@@ -260,10 +261,14 @@ interface RuleSelection {
 interface SourceOptions {
   /** 明示指定。"auto"（既定）なら 17章の手順で判定する。 */
   dialect?: Dialect;
-  /** 方言判定で拡張子を参照するためのファイル名またはパス。読み込みは行わない。 */
+  /** 方言の判定と、`source` で読み込むファイルのパスの解決に使うファイル名またはパス。読み込みは行わない。 */
   filename?: string;
 }
-interface LintOptions extends SourceOptions { rules?: RuleSelection }
+interface LintOptions extends SourceOptions {
+  rules?: RuleSelection;
+  /** `source` で読み込むファイルの内容。キーは `missingSources` のパスで、存在しなければ null。 */
+  sources?: Record<string, string | null>;
+}
 interface FixOptions extends LintOptions {
   /** true なら unsafe な修正も適用。既定は false。 */
   unsafeFixes?: boolean;
@@ -284,6 +289,8 @@ interface LintResult {
   syntaxValid: boolean;
   /** 構文エラーも含む。 */
   diagnostics: Diagnostic[];
+  /** 変数の診断を確定するのに必要なファイル。空でなければ、読み込んで `sources` に加え、再度呼び出す。 */
+  missingSources: string[];
 }
 interface TransformFailure { ok: false; diagnostics: Diagnostic[] }
 type FormatResult = { ok: true; output: string; changed: boolean } | TransformFailure;
@@ -391,7 +398,7 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 
 - `format` は既定でファイルを書き換え、`--check` と `--diff` では書き換えない。標準入力の結果は標準出力に書き出す。書き換えたファイル（`--check` では差分があるファイル）のパスを標準出力に表示する。
 - `--line-ending` 省略時は設定ファイルと `.editorconfig` に従い、指定がなければ `preserve`。`lf` は引用文字列や heredoc のデータも変更しうるため、導入時は `--diff` での確認を推奨する。
-- `--stdin-filename` のパスをもとに設定ファイルを決定する。パスは Engine の `filename` にも渡し、方言判定に使う。
+- `--stdin-filename` のパスをもとに設定ファイルを決定する。パスは作業ディレクトリからの相対パス（区切りは `/`）にして Engine の `filename` にも渡し、方言判定と `source` の解決に使う。
 - `check --fix -` は修正後のソースだけを標準出力に、残った診断を標準エラーに書き出す。
 - 標準入力の整形・修正に失敗した場合は、標準出力に何も書き出さず終了コード 2 を返す。
 - `check --fix -` と `--output-format json` の併用は、出力先が競合するためエラーとする。
@@ -428,9 +435,10 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 
 `check` と `format` で共通。パス省略時は `.` とみなす。ディレクトリは再帰的に探索し、次のいずれかに該当するファイルを対象とする。
 
-1. 拡張子が `.sh` または `.bash`
-2. 拡張子がなく、shebang が `sh`、`dash`、`ash`、`bash` を示す（`/usr/bin/env` と `env -S` 経由を含む）
-3. 設定ファイルの `files.extendInclude` に一致
+1. 拡張子が `.sh`、`.bash`、`.bats`、`.zsh`、`.zsh-theme`
+2. 名前が `.bashrc`、`.bash_profile`、`.bash_login`、`.bash_logout`、`.bash_aliases`、`.zshrc`、`.zshenv`、`.zprofile`、`.zlogin`、`.zlogout`。`.profile` は、どのシェルが読むか決まらないため含めない
+3. 拡張子がなく、shebang が `sh`、`dash`、`ash`、`bash`、`bats`、`zsh` を示す（`/usr/bin/env` と `env -S` 経由を含む）か、Zsh の補完関数の `#compdef`、`#autoload` で始まる
+4. 設定ファイルの `files.extendInclude` に一致
 
 次は除外し、`files.extendInclude` より優先する。
 
@@ -438,7 +446,7 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 - `.gitignore`、`.ignore`、`.git/info/exclude` で無視されるファイル（`files.respectGitignore` で無効化可）
 - 設定ファイルの `files.exclude` に一致するファイル
 - シンボリックリンク
-- 未対応の方言を示す shebang を持つファイル
+- 未対応の方言を示す shebang を持つファイル（shebang を見ない `.bats` を除く）
 
 その他の規則:
 
@@ -541,7 +549,7 @@ flowchart TD
 - Engine は再利用し、毎回初期化しない。重い処理は Worker に分離する。
 - Format Document と Format on Save は CLI と同じ改行設定を使い、改行コードだけの変更もエディターに反映する。
 - JS と Wasm GC の両方を VSIX に同梱する。
-- 開いた文書は、CLI でファイルを直接指定し `--force-exclude` を付けた場合と同じ規則で扱う。ただし、未対応の方言のファイルはエラーにせず対象外とする。VS Code では Zsh や Fish なども shellscript になるため、名前からほかのシェルとわかるファイルも、方言の指定か `files.extendInclude` がなければ対象外とする。
+- 開いた文書は、CLI でファイルを直接指定し `--force-exclude` を付けた場合と同じ規則で扱う。ただし、未対応の方言のファイルはエラーにせず対象外とする。VS Code では Fish や ksh なども shellscript になるため、名前からほかのシェルとわかるファイルも、方言の指定か `files.extendInclude` がなければ対象外とする。
 - 設定ファイルの誤りは、対象の文書の診断として表示する。
 - Fix All は `safe` な修正だけを適用する。`unsafe` な修正は、動作が変わりうることを示して Quick Fix で提供する。
 - 抑制コメントは、挿入後に Lint をやり直して、実際に抑制できる位置だけを候補とする。
@@ -723,7 +731,13 @@ if (backend) {
 
 Lint と Format は同じ Parser と CST の定義を使う。初期の API は状態を持たないため、共有するのは 1 回の呼び出しの中だけとし、`lint` と `format` の呼び出し間では共有しない。
 
-呼び出し間の共有と Incremental Parsing には、解析済みの文書を保持するハンドル型の API（例: `openDocument()`）が必要になる。計測で再解析が問題になる場合に、Phase 6 で検討する。
+呼び出し間の共有と Incremental Parsing には、解析済みの文書を保持するハンドル型の API（例: `openDocument()`）が必要になる。Phase 6 で計測した結果、再解析は問題にならないため、いずれも採用しない（[計測結果](benchmarks/results/2026-12-25-phase6.md)）。
+
+- 1,000 行の Lint は、解析を含めて数 ms で終わる。入力から診断までの時間の大半は 150 ms の待ち時間で、処理は Worker で行うためエディターを止めない。
+- 検証に使う OSS のスクリプトは、99% が約 2,000 行以下に収まる。
+- 解放が必要な状態を API に持ち込むと、CLI、拡張機能、2 つのバックエンドのすべてが複雑になる。
+
+10,000 行を超えるスクリプトの編集が遅いという報告があれば、再検討する。
 
 ```mermaid
 flowchart TD
@@ -736,15 +750,16 @@ flowchart TD
 
 優先順位はベンチマーク結果をもとに決定する。
 
-- 解析: 1 回の呼び出し内での CST の再利用、ハンドル型 API による呼び出し間の再利用、Incremental Parsing / Analysis、変更されていないファイルの再解析回避、Lint ルールの効率的な実行、大規模ファイルへの対策
+- 解析: 1 回の呼び出し内での CST の再利用、変更されていないファイルの再解析回避、Lint ルールの効率的な実行、大規模ファイルへの対策
 - 実行制御: Lazy Initialization、Debounce、Worker による並行処理、古い解析リクエストのキャンセル
 - コスト削減: FFI 呼び出しの最小化、不要な文字列コピー・メモリアロケーション・JSON シリアライズの削減
 
 ## 17. 対応するシェル方言
 
-- 初期リリース: POSIX sh、Bash
-- 将来候補: dash 固有の拡張、mksh、ksh、Zsh、Bats
-- Fish は文法の違いが大きいため別途検討
+- 対応済み: POSIX sh、Bash、Bats、Zsh
+- 将来候補: mksh、ksh。文法が Bash と異なり、実際のシェルとの比較による検証も必要なため、1 つずつ対応する。計画は [plan-dialects.md](plan-dialects.md) を参照
+- dash 固有の拡張は、`local` を POSIX sh で報告しないことで対応し、独立した方言にはしない
+- Fish は文法の違いが大きいため、専用の Parser を作る（同じ計画書を参照）
 
 ### 方言の判定方法
 
@@ -752,16 +767,40 @@ flowchart TD
 
 1. CLI または API による明示指定
 2. 設定ファイル（`auto` 以外）
-3. ファイル先頭の `# shellcheck shell=...`（shebang のない `source` 用ファイルで広く使われるため、互換性のために認識）
-4. Shebang
-5. 拡張子（`.bash` は Bash。`.sh` では判定しない）
-6. 既定の方言（Bash）
+3. 拡張子 `.bats`（Bats。shebang が `bash` でも、`bats` コマンドで実行するため優先する）
+4. ファイル先頭の `# shellcheck shell=...`（shebang のない `source` 用ファイルで広く使われるため、互換性のために認識）
+5. Shebang（`bats` を含む）。Zsh の補完関数の `#compdef` と `#autoload` は、Zsh の shebang とみなす
+6. ファイル名（`.bash` と `.bashrc` などは Bash、`.zsh` と `.zshrc` などは Zsh。`.sh` では判定しない）
+7. 既定の方言（Bash）
 
 `sh`、`dash`、`ash` は POSIX sh として扱う。未対応の方言を示す場合は、既定の方言で代用しない。
 
-手順 3 または 4 が未対応の方言を示す場合は、`unsupported-dialect` とする（8章）。
+手順 4 または 5 が未対応の方言を示す場合は、`unsupported-dialect` とする（8章）。
 
 判定はすべて Core Layer で行う。CLI と拡張機能は、設定で決まった `dialect` と `filename` を渡すだけとし、拡張子から判定した方言を明示指定として渡さない（shebang より優先されてしまうため）。CLI の探索時の shebang の確認（9章）は、対象ファイルの選別だけに使う。
+
+### Bats
+
+Bash の文法に、`@test 名前 {` で始まるテストの定義を加えたものとする。Bats は行ごとの正規表現で変換するため、次のように扱う。
+
+- 行内で最後の、空白に続く `{` を本体の始まりとする。名前はその前までの文字列で、シェルの単語としては読まない。
+- 名前は関数名になるため、内部の空白も保持する。
+- `@test` の行に `}` があれば、本体は空でもよい。
+- 整形で `@test` の行に別の `{` が加わりうる本体は、原文のまま出力する。
+
+解析では次のように扱う。
+
+- テストは errexit が有効な関数として扱う。SH005 は報告せず、`local` と `return` を認める。
+- `run` が設定する `status`、`output`、`lines` などは、定義済みの変数とみなす。
+- `load name` は、`name.bash` の読み込みとして扱う。
+
+### Zsh
+
+- `zsh -f` の既定の文法と動作を前提とする。`setopt` と `emulate` による変化は追わない。
+- 短い形の複合コマンド（`for x (a b) cmd` など）は、整形しても `do ... done` に書き換えない。
+- SH001、SH003、SH018、SH019 は、前提となる動作が Zsh にないため報告しない。
+- shebang のない Zsh のファイルと、`.bashrc` などの設定ファイルは、シェルに読み込まれるものとして扱う。`.plugin.zsh` と `.zsh-theme` は、shebang があっても同じ扱いとする。SH005 は `exit` ではなく `return` を提案し、SH016 と SH017 はローカル変数だけを調べる。
+- SH002 は、`a=($(b))` のように配列の唯一の要素である場合と、`compadd`、`_arguments`、`_values`、`_wanted` の引数全体である場合は報告しない。リストを作るための分割で、引用すると壊れる。
 
 ### 方言違反と構文エラー
 
@@ -789,7 +828,7 @@ POSIX sh モードでの扱いは次の表のとおりとする。SH010 の対�
 
 ## 18. 初期 Lint ルール
 
-初期リリースは、誤検出が少なく、変数・スコープ解析やファイル間解析が不要な 15 ルールに限定する。以下はたたき台とし、OSS スクリプトでの誤検出を確認して調整する。
+SH001 から SH015 は、変数・スコープ解析が不要な初期のルール。SH016 以降は Phase 6 で追加した。OSS スクリプトでの誤検出を確認して調整する。
 
 | ID | 名前 | 検出内容 | 重大度 | 自動修正 |
 | --- | --- | --- | --- | --- |
@@ -801,13 +840,20 @@ POSIX sh モードでの扱いは次の表のとおりとする。SH010 の対�
 | SH006 | read-without-r | `-r` のない `read` | warning | unsafe |
 | SH007 | for-in-ls | `for x in $(ls ...)` | warning | なし |
 | SH008 | test-missing-spaces | `[ $a=b ]` など、比較演算子の前後の空白欠落が疑われる式 | warning | なし |
-| SH009 | posix-test-equality | POSIX sh の `[ ... ]` での `==` | error | safe |
+| SH009 | posix-test-equality | POSIX sh と Zsh の `[ ... ]` での `==` | error | safe |
 | SH010 | posix-bashism | POSIX sh での Bash 固有構文（対象は17章の表） | error | なし |
 | SH011 | redirect-order | `2>&1 >file` の順序のリダイレクト | warning | なし |
 | SH012 | masked-exit-status | `local x=$(cmd)` や `export x=$(cmd)` による終了コードの喪失 | warning | なし |
 | SH013 | dangerous-rm | 変数が空のとき `/` 配下を削除しうる `rm -r "$dir/"*` など | error | unsafe |
 | SH014 | crlf-line-ending | CRLF 改行。1 ファイルにつき 1 件 | error | unsafe |
-| SH015 | missing-shebang | shebang がなく、方言の判定手順（17章）の 1〜3 でも決まらない | info | なし |
+| SH015 | missing-shebang | shebang がなく、方言の判定手順（17章）の 1〜4 でも決まらない | info | なし |
+| SH016 | unused-variable | どこからも参照されない変数 | warning | なし |
+| SH017 | undefined-variable | どこでも代入されない変数の参照 | warning | なし |
+| SH018 | lost-assignment | パイプラインの中で代入し、その後で参照する変数。値はサブシェルとともに失われる | warning | なし |
+| SH019 | local-outside-function | 関数の外の `local` | error | なし |
+| SH020 | unreachable-command | `exit` や `return` の後の、実行されないコマンド | warning | なし |
+| SH021 | dollar-assignment | `$x=1` | error | unsafe |
+| SH022 | spaced-assignment | `x = 1` と `x =1` | error | なし |
 
 ### ルールの補足
 
@@ -816,6 +862,27 @@ POSIX sh モードでの扱いは次の表のとおりとする。SH010 の対�
 - SH013: `$HOME` と `$PWD` は対象外とする。`/`、`/*`、`/usr` などのシステムのディレクトリになりうる場合だけ報告する。`${dir:-}` のように、代替値も空になりうる展開を含む。
 - SH005: shebang の `-e`、または `cd` より前の最上位で無条件に実行される `set -e` / `set -o errexit` があれば報告しない。`cd` までに `set +e` / `set +o errexit` がある場合や、判断できない場合は報告する。errexit の効果がない `if` などの条件、`&&` / `||` の最後以外、`!` の内側でも報告する。Bash のコマンド置換は errexit を引き継がないため、その中に `set -e` があるか、`shopt -s inherit_errexit` がある場合だけ対象外とする。
 - SH014: 範囲は、抑制されていない最初の CRLF とする。修正候補は 1 つで、抑制されていないすべての CRLF を LF に変換する編集を含む。ただし、直前にも CR がある CRLF は、残った CR が LF と結合するため変換しない。すべて抑制されていれば報告しない。
+
+- SH016、SH017、SH018: 変数の持ち主（関数の `local` か、最上位）と、関数の呼び出し関係から判断する。制御の流れは追わないため、代入より前の参照は報告しない。
+  - 構文エラーがあれば報告しない。
+  - `eval`、`${!x}`、nameref、内容のわからない `source` などがあれば、変数の有無を断定できないため、SH016 と SH017 は報告しない。
+  - shebang などで方言が決まらないファイルと、最上位に定義と設定しかないファイルは、他のファイルから読み込まれるとみなし、SH016 はローカル変数だけを報告し、SH017 は報告しない。
+  - SH016: `_` で始まる名前、`read` と `for` の変数、export した変数、シェルが読み取る変数は対象外とする。引数の説明として書かれた `declare desc="..."` のような未使用の変数は報告する。
+  - SH017: 大文字だけの名前は環境変数とみなす。`${x:-}` や `[ -v x ]` で未設定の場合に備えている変数も対象外とする。`x=1 cmd` は、`cmd` から呼び出す関数の中でだけ代入とみなす。ただし POSIX の特殊組み込みコマンドでは、後に残るものとして扱う。
+  - SH018: `lastpipe` が有効な範囲では、パイプラインの最後のコマンドを対象外とする。有効にする関数は、最上位から呼び出した時点で効果があるとみなす。関数はいつ呼び出されるか追わないため、どこかで有効にしていれば、関数の中は対象外とする。`( )`、置換、`&` や `coproc` で実行するコマンドの中の代入は、その外側では上書きとみなさない。
+- SH019: 方言が決まらないファイルは、関数の中から読み込まれることがあるため対象外とする。
+- SH020: 引数が 2 つ以上の `exit` と `return` は、シェルがエラーを出して実行を続けることがあるため対象外とする。
+- SH022: `assert_count = 1 file` のように演算子を引数に取る関数と区別するため、値が 1 つまでの場合に限る。`grep = file` のような有効なコマンドもあるため、同じファイルで `$x` のように参照し、同名の関数がない名前だけを報告する。構文エラーがあれば報告しない。意図が代入か比較か決まらないため、修正しない。
+
+### ファイル間解析
+
+SH016、SH017、SH018、SH022 は、`source` と `.` で読み込むファイルの変数、関数、`lastpipe` の設定も調べる。コアはファイルを読まず、`resolveConfig` と同じ方式で、必要なファイルを `missingSources` で返す（8章）。読み込んだファイル自体の診断は報告しない。
+
+- 相対パスは、`source` を書いたファイルのディレクトリを基準とする。実際の基準は作業ディレクトリだが、静的には決まらない。
+- `"$DIR/lib.sh"` のような先頭の展開は、スクリプトのディレクトリとみなす。
+- 直前の `# shellcheck source=<path>` を優先する。`/dev/null` なら、読み込みを無視する。
+- 絶対パスと `~` は、結果が環境に依存するため読み込まない。この場合と、ファイルが見つからない場合は、SH016 と SH017 を報告しない。
+- 拡張機能は、読み込まれるファイルを保存すると、それを読み込む文書の診断を更新する。
 
 ### 自動修正の安全性
 
@@ -836,7 +903,6 @@ printf '%s\n' "$`printf x`"
 
 - ルール ID は公開後に再利用しない。
 - 各ルールに、検出例、非検出例、修正前後の例、対象方言のテストを用意する。
-- 未使用変数や未定義変数など、変数・スコープ解析が必要なルールは Phase 6 で追加する。
 
 ### ShellCheck との関係
 
@@ -953,7 +1019,7 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
   "dialect": "auto",
   "files": {
     // 自動判定されないファイルを追加する
-    "extendInclude": ["dotfiles/.bashrc"],
+    "extendInclude": ["dotfiles/.profile"],
     "exclude": ["vendor/**"],
     "respectGitignore": true
   },
@@ -980,11 +1046,11 @@ Lexer は LF と CRLF を改行として認識し、CST では区別して保持
 | --- | --- | --- |
 | `$schema` | なし | エディター用のスキーマ参照（文字列）。shfex は参照先を読み込まず、解析設定にも使わない |
 | `extends` | なし | 継承する設定ファイルの相対パス、またはその配列 |
-| `dialect` | `"auto"` | `"auto"`、`"posix"`、`"bash"` |
+| `dialect` | `"auto"` | `"auto"`、`"posix"`、`"bash"`、`"bats"`、`"zsh"` |
 | `files.extendInclude` | `[]` | 自動判定に追加する対象 |
 | `files.exclude` | `[]` | Lint と Format の両方から除外する対象 |
 | `files.respectGitignore` | `true` | 無視ファイルを尊重するか |
-| `lint.select` | 初期ルールすべて | 有効にするルール ID |
+| `lint.select` | すべてのルール | 有効にするルール ID |
 | `lint.ignore` | `[]` | 無効にするルール ID。`select` より優先 |
 | `lint.exclude` | `[]` | Lint だけから除外する対象 |
 | `format.indentStyle` | `"tab"` | `"tab"` または `"space"` |
@@ -1101,9 +1167,9 @@ Lexer、Parser、ロスレス CST / AST ビュー、CST からの元ソースの
 - 正常系は AST を Golden Test で照合し、異常系は `syntaxValid: false`、診断位置、エラー回復後の構造を確認する。
 - コマンド置換の入れ子と複数の heredoc を組み合わせ、本文の読み取り順と入れ子ごとの終端を確認する。
 - POSIX sh と Bash で同じ入力を解析し、17章の表に沿って SH010 の対象、報告しない構文、構文エラーの区別を検証する。`echo &>f` は方言ごとに異なる AST になることを確認する。
-- 方言判定の優先順位を検証する。`.bash` ファイルに `#!/bin/sh` があれば POSIX sh、`#!/bin/zsh` なら `unsupported-dialect` とする。
+- 方言判定の優先順位を検証する。`.bash` ファイルに `#!/bin/sh` があれば POSIX sh、`#!/bin/ksh` なら `unsupported-dialect` とする。
 - `$((1 + 2))` と `$((echo a); (echo b))` の区別、`((` の深い入れ子での処理時間、単語中の extglob とコマンド位置の `!(` の区別を検証する。
-- Linux で Bash 用の入力を `bash -n`、POSIX sh 用の入力を `dash -n` と比較する。この比較は構文エラーの判定だけに使い、方言違反の判定には使わない。CRLF の入力は LF に変換してから比較する。方言拡張やエラー回復による差は個別に確認し、理由を記録する。
+- Linux で Bash 用の入力を `bash -n`、POSIX sh 用の入力を `dash -n`、Zsh 用の入力を `zsh -n` と比較する。この比較は構文エラーの判定だけに使い、方言違反の判定には使わない。CRLF の入力は LF に変換してから比較する。方言拡張やエラー回復による差は個別に確認し、理由を記録する。
 - 不完全な入力や深い入れ子を含む Fuzz Test を時間・メモリ上限付きで実行する。異常終了、タイムアウト、上限超過の原因となった入力は縮小して回帰テストに加える。
 
 ### Lint / Auto Fix Test
@@ -1361,15 +1427,33 @@ OSS での検出結果と、既知の誤検出：
 
 ### Phase 6: 高度な機能
 
-- [ ] ハンドル型 API の検討
-- [ ] Incremental Parsing
-- [ ] Incremental Analysis
-- [ ] 変数・スコープ解析
-- [ ] ファイル間解析
-- [ ] 追加 Lint Rules
-- [ ] その他のシェル方言への対応
-- [ ] Web Playground
-- [ ] Language Server の必要性を検討
+- [x] ハンドル型 API の検討（採用しない。16章）
+- [x] 変数・スコープ解析
+- [x] ファイル間解析
+- [x] 追加 Lint Rules（SH016〜SH022。18章）
+- [x] Bats への対応（17章）
+- [x] Zsh への対応（17章）
+- [ ] mksh、ksh、Fish への対応（[計画書](plan-dialects.md)）
+- [x] Web Playground
+- [ ] Web Playground の公開
+- [x] Language Server の必要性を検討（作らない）
+
+実施しないこと：
+
+- Incremental Parsing と Incremental Analysis。計測の結果、再解析が問題にならないため（16章）。
+- Language Server。利用者は VS Code だけで、拡張機能が Worker を介して同じエンジンを使えている。ほかのエディターからの要望があれば、`packages/shfex` の API を使う薄い層として追加する。
+
+未完了の条件：
+
+- mksh、ksh、Fish への対応。未対応の方言として扱い、対象外とする動作は変わらない。
+- Web Playground の公開。`npm run build` で `packages/playground/dist` に静的なファイルを出力する。公開先は決めていない。
+
+検証結果（2026-12-25）：
+
+- OSS のスクリプト 3,434 本（うち Bats 537 本）で、`bash -n` / `dash -n` との食い違い、整形と修正の失敗はなかった。
+- 同じスクリプトでの追加ルールの検出は、SH016 が 185 件、SH017 が 6 件、SH018 が 1 件、SH020 が 2 件、ほかは 0 件。SH016 の大半は、dokku の `declare desc="..."` という、使われない説明用の変数だった。SH017 の 1 件（nvm の補完スクリプト）は、Zsh の変数を参照しているための誤検出。Zsh の検証結果は[計画書](plan-dialects.md)に記録した。
+- 同じ Playground のテストが、Chromium、Firefox、WebKit で、両方のバックエンドで通過した。
+- 1,000 行の Lint の p95 は、変数の解析を加えて js で 2.51 ms から 3.99 ms、wasm で 1.90 ms から 2.76 ms になった（15章の目標は 30 ms 以内）。`source` を多用する git のリポジトリの 1,310 本では、合計が wasm で 0.25 秒から 3.5 秒に増えた。詳細は[ベンチマーク結果](benchmarks/results/2026-12-25-phase6.md)を参照。
 
 ### Phase 7: Native CLI
 
@@ -1389,7 +1473,7 @@ OSS での検出結果と、既知の誤検出：
 | JS String Builtins の互換性 | 実行環境での機能検出 |
 | Wasm が想定より遅い | ベンチマークに基づく採用判断 |
 | FFI のオーバーヘッド | 呼び出し回数とデータ変換を削減 |
-| シェル文法の複雑さ | POSIX sh と Bash に限定し、Parser が字句モードを制御 |
+| シェル文法の複雑さ | 対応する方言を 1 つずつ増やし、Parser が字句モードを制御 |
 | 整形による意味の変化 | Golden Test と等価性検証 |
 | CRLF の扱いによる引数・ファイル名・出力の変化 | 既定では CRLF 周辺の危険な箇所の原文を保持し、LF への変換は明示指定に限定 |
 | 不完全なコードの解析失敗 | Error Recovery |
@@ -1406,7 +1490,7 @@ OSS での検出結果と、既知の誤検出：
 - 全シェル方言への対応
 - ShellCheck の全ルール、shfmt の全機能の実装
 - Native CLI の配布
-- 高度なファイル間解析、Language Server、大規模な Incremental Parsing の実装
+- Language Server、Incremental Parsing の実装
 - WebAssembly が高速であることを前提とした最適化
 
 ## 27. 成功基準

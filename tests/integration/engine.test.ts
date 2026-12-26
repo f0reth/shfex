@@ -1,7 +1,7 @@
 import { createEngine, type Engine } from "shfex";
 import { describe, expect, test } from "vitest";
 import { fixtures } from "../../benchmarks/fixtures.mjs";
-import { cases } from "../compatibility/cases.mjs";
+import { cases, zshCases } from "../compatibility/cases.mjs";
 
 const engines = await Promise.all(
   (["js", "wasm"] as const).map((backend) => createEngine({ backend })),
@@ -62,12 +62,13 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
       dialect: "posix",
       syntaxValid: true,
       diagnostics: [],
+      missingSources: [],
     });
     expect(engine.lint("echo").dialect).toBe("bash");
   });
 
   test("reports diagnostics with positions and fixes", () => {
-    expect(engine.lint("#!/bin/sh\r\necho '😀' $a", { rules: { ignore: ["SH014"] } })).toEqual({
+    expect(engine.lint("#!/bin/sh\r\necho '😀' $1", { rules: { ignore: ["SH014"] } })).toEqual({
       dialect: "posix",
       syntaxValid: true,
       diagnostics: [
@@ -94,20 +95,46 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
           ],
         },
       ],
+      missingSources: [],
     });
+  });
+
+  test("asks for sourced files", () => {
+    const source = "#!/bin/sh\n. ./lib.sh\necho \"$a\"\n";
+    const lint = (sources: Record<string, string | null>) => {
+      const { diagnostics, missingSources } = engine.lint(source, { filename: "x/a.sh", sources });
+      return [diagnostics.map(({ code }) => code), missingSources];
+    };
+    expect(lint({})).toEqual([[], ["x/lib.sh"]]);
+    expect(lint({ "x/lib.sh": "b=1" })).toEqual([["SH017"], []]);
+    expect(lint({ "x/lib.sh": "a=1" })).toEqual([[], []]);
+    expect(lint({ "x/lib.sh": null })).toEqual([[], []]);
+    expect(engine.fix(source, { filename: "x/a.sh", sources: { "x/lib.sh": "b=1" } })).toMatchObject({
+      remaining: [{ code: "SH017" }],
+    });
+    // ファイル名がなければ、パスを決められない。
+    expect(engine.lint(source)).toMatchObject({ diagnostics: [], missingSources: [] });
+  });
+
+  test("*.bats is Bats regardless of the shebang", () => {
+    const source = '#!/usr/bin/env bash\n@test "a" { b; }\n';
+    expect(engine.lint(source, { filename: "a.bats" })).toMatchObject({ dialect: "bats", syntaxValid: true });
+    expect(engine.lint(source, { filename: "a.sh" })).toMatchObject({ dialect: "bash", syntaxValid: false });
+    expect(engine.lint(source, { filename: "a.bats", dialect: "bash" }).dialect).toBe("bash");
+    expect(engine.lint("#!/usr/bin/env bats\n").dialect).toBe("bats");
   });
 
   test("does not transform invalid or unsupported sources", () => {
     for (const [source, code] of [
       ["if true", "syntax-error"],
-      ["#!/bin/zsh\n", "unsupported-dialect"],
+      ["#!/bin/ksh\n", "unsupported-dialect"],
     ] as const) {
       const failure = { ok: false, diagnostics: [expect.objectContaining({ code })] };
       expect(engine.format(source)).toEqual(failure);
       expect(engine.fix(source)).toEqual(failure);
     }
     expect(engine.lint("if true").syntaxValid).toBe(false);
-    expect(engine.lint("#!/bin/zsh\n").dialect).toBe(null);
+    expect(engine.lint("#!/bin/ksh\n").dialect).toBe(null);
   });
 
   test("resolves the configuration", () => {
@@ -174,6 +201,7 @@ describe.each(engines.map((engine) => [engine.backend, engine] as const))("%s", 
     ["lineEnding", (e) => e.format("", { lineEnding: "crlf" }), "lineEnding must be"],
     ["indentWidth", (e) => e.format("", { indentWidth: NaN }), "indentWidth must be"],
     ["unsafeFixes", (e) => e.fix("", { unsafeFixes: "false" }), "unsafeFixes must be a boolean"],
+    ["sources", (e) => e.lint("", { sources: { a: 1 } }), 'sources["a"] must be a string or null'],
     ["missing files", (e) => e.resolveConfig({ target: "/a.sh" }), "files must be an object"],
   ])("throws a TypeError on invalid input: %s", (_name, call, message) => {
     expect(() => call(engine)).toThrow(TypeError);
@@ -187,11 +215,14 @@ test("backends return the same results", () => {
       ...Object.values(sources),
       ...Object.values(fixtures).map((load) => load()),
       ...cases,
+      ...zshCases.map((source) => `# shellcheck shell=zsh\n${source}`),
       "a $b `c`; fi",
       "cd  a\r\nread b # shfex-ignore SH006\r\n",
-      "#!/bin/zsh",
+      "#!/bin/ksh",
+      "#!/bin/zsh\nif [[ $a == b ]] { echo ${(f)a} $(b) }",
     ].map((source) => [
       engine.lint(source),
+      engine.lint(source, { dialect: "bats", filename: "a", sources: { "x.sh": source } }),
       engine.format(source),
       engine.format(source, { lineEnding: "lf", dialect: "posix" }),
       engine.fix(source),

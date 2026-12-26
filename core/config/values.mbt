@@ -146,7 +146,12 @@ pub fn dialect(
   fields : Map[String, Json],
   prefix : String,
 ) -> String? raise InvalidInput {
-  optional(fields, prefix, "dialect", choice(["auto", "posix", "bash"]))
+  optional(
+    fields,
+    prefix,
+    "dialect",
+    choice(["auto", "posix", "bash", "bats", "zsh"]),
+  )
 }
 
 ///|

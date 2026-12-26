@@ -10,10 +10,10 @@ test.each(Object.entries(fixtures))("backends agree on %s", (_name, load) => {
   for (const workload of ["identity", "scan", "build", "stringify"] as const) {
     expect(wasm[workload](source)).toBe(js[workload](source));
   }
-  for (const posix of [false, true]) {
-    expect(wasm.verdict(source, posix)).toBe(js.verdict(source, posix));
-    expect(js.restore(source, posix)).toBe(source);
-    expect(wasm.restore(source, posix)).toBe(source);
+  for (const dialect of ["bash", "posix", "zsh"] as const) {
+    expect(wasm.verdict(source, dialect)).toBe(js.verdict(source, dialect));
+    expect(js.restore(source, dialect)).toBe(source);
+    expect(wasm.restore(source, dialect)).toBe(source);
   }
   expect(wasm.build(source)).toBe(source);
   expect(wasm.stringify(source)).toBe(JSON.stringify(source));

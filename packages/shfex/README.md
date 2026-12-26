@@ -1,6 +1,6 @@
 # shfex
 
-A linter and formatter for POSIX sh and Bash scripts, written in MoonBit.
+A linter and formatter for POSIX sh, Bash, Bats and Zsh scripts, written in MoonBit.
 
 ```bash
 npm install -D shfex
@@ -26,7 +26,7 @@ Requires Node.js 20 or later; nothing else needs to be installed. Until 1.0, rul
 | `format --diff` | Print the changes, without writing them |
 | `format --line-ending <preserve\|lf>` | Keep CRLF (default), or convert it to LF |
 | `--config <path>` | Use this configuration file for all files |
-| `--dialect <auto\|posix\|bash>` | Shell dialect |
+| `--dialect <auto\|posix\|bash\|bats\|zsh>` | Shell dialect |
 | `--stdin-filename <path>` | File name that standard input is treated as |
 | `--force-exclude` | Apply exclusions to files given as arguments, for example from pre-commit |
 | `--backend <auto\|js\|wasm>` | `auto` uses WebAssembly GC where it is available, and JavaScript otherwise |
@@ -47,12 +47,18 @@ shfex format --stdin-filename scripts/deploy.sh - < scripts/deploy.sh
 
 ### Files
 
-Directories are searched for `*.sh`, `*.bash`, and extensionless files with a shebang of `sh`, `dash`, `ash` or `bash`. These are skipped:
+Directories are searched for:
+
+- `*.sh`, `*.bash`, `*.bats`, `*.zsh` and `*.zsh-theme`
+- `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin` and `.zlogout`
+- extensionless files with a shebang of `sh`, `dash`, `ash`, `bash`, `bats` or `zsh`, or starting with `#compdef` or `#autoload`
+
+These are skipped:
 
 - `.git`, `.hg`, `.svn` and `node_modules`
 - files ignored by `.gitignore`, `.ignore` or `.git/info/exclude`
 - symbolic links
-- scripts with a shebang of another shell, such as zsh
+- scripts with a shebang of another shell, such as fish
 
 Files given as arguments are always processed, unless `--force-exclude` is set.
 
@@ -68,15 +74,26 @@ Files given as arguments are always processed, unless `--force-exclude` is set.
 | SH006 | `read` without `-r` | unsafe |
 | SH007 | `for x in $(ls ...)` | |
 | SH008 | Missing spaces around comparison operators, as in `[ $a=b ]` | |
-| SH009 | `==` inside `[ ... ]` in POSIX sh | safe |
+| SH009 | `==` inside `[ ... ]` in POSIX sh and Zsh | safe |
 | SH010 | Bash syntax in POSIX sh | |
 | SH011 | Redirections in the wrong order, as in `2>&1 >file` | |
 | SH012 | Exit statuses hidden by `local x=$(cmd)` or `export x=$(cmd)` | |
 | SH013 | `rm -r "$dir/"*` and others that delete `/` if the variable is empty | unsafe |
 | SH014 | CRLF line endings | unsafe |
 | SH015 | Missing shebang | |
+| SH016 | Variables that are never used | |
+| SH017 | Variables that are never assigned | |
+| SH018 | Variables assigned in a pipeline and read after it, where the value is lost | |
+| SH019 | `local` outside a function | |
+| SH020 | Commands after `exit` or `return` that never run | |
+| SH021 | `$x=1` instead of `x=1` | unsafe |
+| SH022 | `x = 1` instead of `x=1`, when the script reads `$x` | |
 
-The dialect comes from `# shellcheck shell=...` or the shebang, and defaults to Bash.
+`*.bats` files are Bats. The dialect of other files comes from `# shellcheck shell=...` or the shebang, then from names such as `*.zsh` and `.zshrc`, and defaults to Bash.
+
+In Zsh, SH001, SH003, SH018 and SH019 report nothing: variables are not split, the last command of a pipeline runs in the current shell, and `local` works outside functions. SH002 allows the splitting that builds a list, as in `a=($(cmd))` and `compadd $(cmd)`. The default options of Zsh are assumed, whatever `setopt` and `emulate` say.
+
+SH016 and SH017 follow `source` and `.`, relative to the directory of the script. A leading expansion, as in `"$DIR/lib.sh"`, is taken as that directory; write `# shellcheck source=path/to/lib.sh` before the command if it is not. These rules report nothing if a sourced file cannot be found, or if the script uses `eval` or other constructs that make variables unpredictable. Names in capitals are assumed to come from the environment, and startup files, Zsh files without a shebang, `*.plugin.zsh`, `*.zsh-theme`, and files that only contain definitions to be sourced by others.
 
 To suppress a rule, write a comment before a command or at the end of a line. `format` can be suppressed before a command as well.
 
@@ -102,7 +119,7 @@ shfex uses the nearest `shfex.json` or `shfex.jsonc` in the directory of each fi
   "extends": "./base.json",
   "dialect": "auto",
   "files": {
-    "extendInclude": ["dotfiles/.bashrc"],
+    "extendInclude": ["dotfiles/.profile"],
     "exclude": ["vendor/**"],
     "respectGitignore": true
   },
@@ -133,6 +150,19 @@ const fixed = engine.fix("echo `date`\n", { unsafeFixes: false });
 if (formatted.ok) console.log(formatted.output);
 if (fixed.ok) console.log(fixed.output);
 ```
+
+The engine does not read files. To resolve variables across `source`, pass the files that `lint` asks for:
+
+```js
+const options = { filename: "/project/deploy.sh", sources: Object.create(null) };
+let result = engine.lint(source, options);
+while (result.missingSources.length > 0) {
+  for (const path of result.missingSources) options.sources[path] = readFileOrNull(path);
+  result = engine.lint(source, options);
+}
+```
+
+Until then, SH016 and SH017 are not reported. Pass the same `sources` to `fix` to include them in `remaining`.
 
 It also works in browsers, and TypeScript definitions are included. Positions are zero-based and count UTF-16 code units.
 

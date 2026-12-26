@@ -9,6 +9,10 @@ import {
 // Values
 pub fn detect(String) -> Detected?
 
+pub fn from_filename(String) -> @syntax.Dialect?
+
+pub fn is_startup_file(String) -> Bool
+
 pub fn shebang_options(String) -> Array[StringView]
 
 // Errors

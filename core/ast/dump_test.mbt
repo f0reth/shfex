@@ -519,3 +519,145 @@ test "adjacent redirections, continued regular expressions, and empty globs" {
     ),
   )
 }
+
+///|
+test "Bats tests" {
+  let source = "@test \"a b\" { c; }\n@test a b {\nc\n}\nd @test"
+  inspect(
+    golden([source], Bats),
+    content=(
+      #|"@test \"a b\" { c; }\n@test a b {\nc\n}\nd @test"
+      #|(test "a b" (group [(cmd 'c')]))
+      #|(test a b (group [(cmd 'c')]))
+      #|(cmd 'd' '@test')
+      #|
+      #|
+    ),
+  )
+  // Bash では通常のコマンド。
+  inspect(
+    golden(["@test a"], Bash),
+    content=(
+      #|"@test a"
+      #|(cmd '@test' 'a')
+      #|
+      #|
+    ),
+  )
+}
+
+///|
+test "Zsh words" {
+  inspect(
+    golden(
+      [
+        "echo $a[1] \"$a[(r)x y]\" $#a $+a[b] $=a a$", "echo ${(f)a[1][2]:#b} ${${a#b}:h}",
+        "echo *(.) (a|b)*~c <1-10> a=(1 2)", "a=(*(.) $b) 1=c d==(e)", "typeset -A m=(a 1); integer n=1",
+        "{ echo a}", "{a}", "echo {a,b} }x",
+      ],
+      Zsh,
+    ),
+    content=(
+      #|"echo $a[1] \"$a[(r)x y]\" $#a $+a[b] $=a a$"
+      #|(cmd 'echo' (word $a '[1]') (dq $a '[(r)x y]') $#a (word $+a '[b]') $=a (word 'a' '$'))
+      #|
+      #|"echo ${(f)a[1][2]:#b} ${${a#b}:h}"
+      #|(cmd 'echo' (param prefix(f) a[1] :# 'b') (param '${a#b}' : 'h'))
+      #|
+      #|"echo *(.) (a|b)*~c <1-10> a=(1 2)"
+      #|(cmd 'echo' (word '*' (glob '(.)')) (word (glob '(a|b)') '*~c') '<1-10>' (word 'a=' (glob '(1 2)')))
+      #|
+      #|"a=(*(.) $b) 1=c d==(e)"
+      #|(cmd (= a (array (word '*' (glob '(.)')) $b)) (= 1 'c') (= d (= [(cmd 'e')])))
+      #|
+      #|"typeset -A m=(a 1); integer n=1"
+      #|(cmd 'typeset' '-A' (= m (array 'a' '1')))
+      #|(cmd 'integer' (= n '1'))
+      #|
+      #|"{ echo a}"
+      #|(group [(cmd 'echo' 'a')])
+      #|
+      #|"{a}"
+      #|(group [(cmd 'a')])
+      #|
+      #|"echo {a,b} }x"
+      #|(cmd 'echo' '{a,b}' '}x')
+      #|
+      #|
+    ),
+  )
+}
+
+///|
+test "Zsh commands" {
+  inspect(
+    golden(
+      [
+        "if [[ a ]] { b } elif (( c )) { d } else { e }", "if (( a )) b && c", "for a b in 1 2; do c; done",
+        "for a (1 2) b", "for a; { b }", "foreach a (1) b; end", "repeat 3 { a }",
+        "while (a) b", "() { a } b >c", "function { a }", "f g () a", "{ a } always { b } >c",
+        "case a { (b|c)*) d;| (e) f }", "case a in (not ok*) b;; esac", "a &! b &>>| c",
+        "<a while b; do c; done", "a() { }", "[[ -prefix 1 a && b\n == (c|d) ]]",
+      ],
+      Zsh,
+    ),
+    content=(
+      #|"if [[ a ]] { b } elif (( c )) { d } else { e }"
+      #|(if [(cond 'a')] [(cmd 'b')] [(arith ' c ')] [(cmd 'd')] else [(cmd 'e')])
+      #|
+      #|"if (( a )) b && c"
+      #|(if [(arith ' a ')] [(and-or (cmd 'b') && (cmd 'c'))])
+      #|
+      #|"for a b in 1 2; do c; done"
+      #|(for 'a' 'b' in '1' '2' [(cmd 'c')])
+      #|
+      #|"for a (1 2) b"
+      #|(for 'a' in '1' '2' [(cmd 'b')])
+      #|
+      #|"for a; { b }"
+      #|(for 'a' [(cmd 'b')])
+      #|
+      #|"foreach a (1) b; end"
+      #|(for 'a' in '1' [(cmd 'b')])
+      #|
+      #|"repeat 3 { a }"
+      #|(repeat '3' [(cmd 'a')])
+      #|
+      #|"while (a) b"
+      #|(while [(subshell [(cmd 'a')])] [(cmd 'b')])
+      #|
+      #|"() { a } b >c"
+      #|(function (group [(cmd 'a')]) args 'b' (> 'c'))
+      #|
+      #|"function { a }"
+      #|(function (group [(cmd 'a')]))
+      #|
+      #|"f g () a"
+      #|(function 'f' 'g' (cmd 'a'))
+      #|
+      #|"{ a } always { b } >c"
+      #|(always [(cmd 'a')] [(cmd 'b')] (> 'c'))
+      #|
+      #|"case a { (b|c)*) d;| (e) f }"
+      #|(case 'a' ((word (glob '(b|c)') '*') [(cmd 'd')] ;|) ('e' [(cmd 'f')]))
+      #|
+      #|"case a in (not ok*) b;; esac"
+      #|(case 'a' ((glob 'not ok*') [(cmd 'b')] ;;))
+      #|
+      #|"a &! b &>>| c"
+      #|(& (cmd 'a'))
+      #|(cmd 'b' (&>>| 'c'))
+      #|
+      #|"<a while b; do c; done"
+      #|(while [(cmd 'b')] [(cmd 'c')] (< 'a'))
+      #|
+      #|"a() { }"
+      #|(function 'a' (group []))
+      #|
+      #|"[[ -prefix 1 a && b\n == (c|d) ]]"
+      #|(cond ((-prefix '1' 'a') && ('b' == (glob '(c|d)'))))
+      #|
+      #|
+    ),
+  )
+}

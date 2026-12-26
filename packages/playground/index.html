@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>shfex playground</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>shfex playground</h1>
+      <p>Lint and format shell scripts. Everything runs in your browser; the script is not sent anywhere.</p>
+    </header>
+    <form id="options">
+      <label>Dialect
+        <select name="dialect">
+          <option value="auto">auto</option>
+          <option value="posix">POSIX sh</option>
+          <option value="bash">Bash</option>
+          <option value="bats">Bats</option>
+          <option value="zsh">Zsh</option>
+        </select>
+      </label>
+      <label>Indentation
+        <select name="indent">
+          <option value="tab">tab</option>
+          <option value="2">2 spaces</option>
+          <option value="4">4 spaces</option>
+        </select>
+      </label>
+      <label>Backend
+        <select name="backend">
+          <option value="js">JavaScript</option>
+          <option value="wasm">WebAssembly GC</option>
+        </select>
+      </label>
+      <button type="button" id="format">Format</button>
+      <button type="button" id="fix">Fix</button>
+      <button type="button" id="unsafe-fix" title="Also apply fixes that may change behavior">Fix (unsafe)</button>
+    </form>
+    <main>
+      <textarea id="source" aria-label="Shell script" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+      <section aria-labelledby="summary">
+        <h2 id="summary" role="status">Loading…</h2>
+        <ol id="diagnostics"></ol>
+      </section>
+    </main>
+  </body>
+</html>

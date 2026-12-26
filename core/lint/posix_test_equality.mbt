@@ -1,10 +1,13 @@
 ///|
-/// SH009: POSIX sh の `[ ... ]` での `==`。
+/// SH009: POSIX sh と Zsh の `[ ... ]` での `==`。
 fn posix_test_equality(context : Context, node : @syntax.Node) -> Unit {
-  guard context.options.dialect is Posix &&
-    context.command_name(node) is Some("[") else {
-    return
+  let message = match context.options.dialect {
+    Posix => "`==` is not defined for `[` in POSIX sh; use `=`"
+    // `=cmd` は、コマンドのパスに展開される。
+    Zsh => "Zsh expands an unquoted `==` as a command path and fails; use `=`"
+    Bash | Bats => return
   }
+  guard context.command_name(node) is Some("[") else { return }
   let arguments = @ast.SimpleCommand(node).arguments()
   let texts = arguments.map(argument => context.text(argument))
   guard texts is [.. operands, "]"] else { return }
@@ -20,7 +23,7 @@ fn posix_test_equality(context : Context, node : @syntax.Node) -> Unit {
       Error,
       start,
       end,
-      "`==` is not defined for `[` in POSIX sh; use `=`",
+      message,
       fixes=if is_certain {
         [
           {

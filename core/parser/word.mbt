@@ -25,10 +25,15 @@ fn is_word_part(kind : @syntax.TokenKind) -> Bool {
 ///|
 /// 何も読まなければ false。`mode` は単語の先頭の字句モード。
 fn Parser::word(self : Parser, mode : @lexer.Mode) -> Bool {
-  guard is_word_part(self.peek(mode).kind) else { return false }
+  let token = self.peek(mode)
+  guard is_word_part(token.kind) else { return false }
   let checkpoint = self.checkpoint()
-  self.part(self.peek(mode))
-  self.word_rest(checkpoint)
+  if self.is_zsh() {
+    self.zsh_word(token, checkpoint)
+  } else {
+    self.part(token)
+    self.word_rest(checkpoint)
+  }
   true
 }
 
@@ -63,6 +68,12 @@ fn Parser::part(self : Parser, token : @syntax.Token) -> Unit {
     }
     DoubleQuote | LocaleQuote => self.double_quoted(token)
     Backtick => self.backtick(token)
+    Variable if self.is_zsh() => {
+      self.bump(token)
+      if self.char(self.offset) == '[' && self.is_subscript() {
+        self.subscript()
+      }
+    }
     ArithmeticOpen =>
       if !self.arithmetic(3) {
         // `$((a); (b))` のように、サブシェルで始まるコマンド置換。
@@ -76,7 +87,12 @@ fn Parser::part(self : Parser, token : @syntax.Token) -> Unit {
     | ExtglobOpen => {
       guard self.enter() else { return }
       match token.kind {
-        ParameterOpen => self.parameter(token)
+        ParameterOpen =>
+          if self.is_zsh() {
+            self.zsh_parameter(token)
+          } else {
+            self.parameter(token)
+          }
         LegacyArithmeticOpen => self.legacy_arithmetic(token)
         ExtglobOpen => self.extended_glob(token)
         _ => self.substitution(token.kind, token.end)
@@ -469,7 +485,11 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
 ///|
 /// 代入、または代入と同じ形で始まる単語。どちらでもなければ何も読まずに false を返す。
 fn Parser::assignment(self : Parser) -> Bool {
-  let name = self.lexer.name_end(self.offset)
+  let name = if self.is_zsh() {
+    self.lexer.zsh_target_end(self.offset)
+  } else {
+    self.lexer.name_end(self.offset)
+  }
   guard name > self.offset && self.peek(Word).kind is Literal else {
     return false
   }
@@ -565,7 +585,7 @@ fn Parser::is_subscript_assignment(self : Parser, offset : Int32) -> Bool {
 /// 配列の値 `(...)`。
 fn Parser::array(self : Parser) -> Unit {
   let checkpoint = self.checkpoint()
-  self.bump(self.peek(Word))
+  self.push(LParen, self.offset + 1)
   let opener = self.last_token()
   while true {
     self.skip_newlines()
@@ -605,7 +625,13 @@ fn Parser::array_element(self : Parser) -> Unit {
 /// 代入の演算子に続く値。演算子の直後の行継続の後に続く単語も含む。
 fn Parser::assignment_value(self : Parser) -> Unit {
   let next = self.after_continuations(self.peek(WordPart), WordPart)
-  if is_word_part(next.kind) {
+  if self.is_zsh() &&
+    self.char(self.offset) == '=' &&
+    self.char(self.offset + 1) == '(' {
+    let checkpoint = self.checkpoint()
+    self.part({ kind: ProcessOpen, start: self.offset, end: self.offset + 2, })
+    self.word_rest(checkpoint)
+  } else if is_word_part(next.kind) {
     let checkpoint = self.checkpoint()
     while self.offset < next.start {
       self.bump(self.peek(WordPart))

@@ -50,8 +50,11 @@ fn is_numeric_operator(text : StringView) -> Bool {
 }
 
 ///|
-/// SH001
+/// SH001。Zsh は、変数の値を分割しない。
 fn unquoted_variable(context : Context, node : @syntax.Node) -> Unit {
+  if context.options.dialect is Zsh {
+    return
+  }
   for word in context.split_words(node) {
     for part in word.parts() {
       let (start, end) = match part {
@@ -88,13 +91,34 @@ fn unquoted_variable(context : Context, node : @syntax.Node) -> Unit {
 }
 
 ///|
+/// Zsh は変数の値を分割しないため、リストを作るには、コマンド置換の分割を使う。
+/// `a=($(b))` と `compadd $(b)` では、引用すると要素が 1 つになり、壊れる。
+fn Context::takes_list(self : Context, node : @syntax.Node) -> Bool {
+  guard self.options.dialect is Zsh else { return false }
+  match node.kind {
+    ArrayLiteral =>
+      node.children.filter(child => child is Node({ kind: Word, .. })).length() ==
+      1
+    // 補完の候補か指定を、複数の引数で受け取る。
+    _ =>
+      self.command_name(node)
+      is Some("compadd" | "_arguments" | "_values" | "_wanted")
+  }
+}
+
+///|
 /// SH002
 fn unquoted_command_substitution(
   context : Context,
   node : @syntax.Node,
 ) -> Unit {
+  let takes_list = context.takes_list(node)
   for word in context.split_words(node) {
-    for part in word.parts() {
+    let parts = word.parts()
+    if takes_list && parts is [Command(_)] {
+      continue
+    }
+    for part in parts {
       if part is Command(@ast.Substitution({ start, end, .. })) {
         context.report(
           "SH002",
@@ -110,9 +134,10 @@ fn unquoted_command_substitution(
 }
 
 ///|
-/// SH003。引数の境界が失われるのは、コマンド名と `for` の単語でも同じ。
+/// SH003。Zsh は分割しない。引数の境界が失われるのは、コマンド名と `for` の単語でも同じ。
 fn unquoted_arguments(context : Context, node : @syntax.Node) -> Unit {
-  guard node.kind is (SimpleCommand | ForClause | SelectClause | ArrayLiteral) else {
+  guard !(context.options.dialect is Zsh) &&
+    node.kind is (SimpleCommand | ForClause | SelectClause | ArrayLiteral) else {
     return
   }
   for child in node.children {

@@ -51,8 +51,8 @@ function fixRequest() {
 }
 
 const SHEBANG = [
-  "#!", "#", "/", " ", "\t", "\r", "\n", "/bin/", "env", "busybox", "sh", "bash", "dash", "zsh", "A=1",
-  "-S", "-i", "-u", "-iu", "--unset", "--chdir", "-", "--", "shellcheck", "shell=", "=", "x",
+  "#!", "#", "/", " ", "\t", "\r", "\n", "/bin/", "env", "busybox", "sh", "bash", "bats", "dash", "zsh", "A=1",
+  "-S", "-i", "-u", "-iu", "--unset", "--chdir", "-", "--", "shellcheck", "shell=", "=", "x", "compdef", "autoload",
 ];
 const PREFIXES = ["", "#!", "#!/bin/", "#!/usr/bin/env ", "# shellcheck ", "\n# shellcheck shell="];
 const GLOB = ["*", "**", "**/", "?", "[", "]", "!", "-", "{", "}", ",", "..", ".", "/", "\\", "a", "b", "1", "9", "12"];
@@ -95,7 +95,7 @@ function encodeJson(/** @type {import("shfex").Engine} */ engine, /** @type {str
     engine.lint("", { dialect: /** @type {any} */ (source) });
   } catch (error) {
     const { message } = /** @type {TypeError} */ (error);
-    return message.slice('dialect must be "auto", "posix" or "bash": '.length);
+    return message.slice('dialect must be "auto", "posix", "bash", "bats" or "zsh": '.length);
   }
   throw new Error("the dialect must be rejected");
 }
@@ -185,7 +185,7 @@ function respond(
       return result.errors[0].message.startsWith("invalid JSON") ? "invalid JSON" : "invalid value";
     }
     default:
-      return bench.tokens(source, kind === "posix");
+      return bench.tokens(source, kind);
   }
 }
 

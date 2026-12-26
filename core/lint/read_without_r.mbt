@@ -3,6 +3,7 @@
 fn read_without_r(context : Context, node : @syntax.Node) -> Unit {
   guard context.command_name(node) is Some("read") else { return }
   let command = @ast.SimpleCommand(node)
+  let is_zsh = context.options.dialect is Zsh
   let mut is_value = false
   for argument in command.arguments() {
     if is_value {
@@ -18,6 +19,9 @@ fn read_without_r(context : Context, node : @syntax.Node) -> Unit {
     for i in 1..<text.length() {
       match text[i] {
         'r' => return
+        // Zsh では、`-q` と `-k` は 1 文字を読み、`-c` と `-l` は補完の情報を読む。
+        'q' | 'k' | 'c' | 'l' if is_zsh => return
+        'a' | 'i' | 'n' | 'N' | 'p' if is_zsh => ()
         // 残りか次の引数が値になる。
         'a' | 'd' | 'i' | 'n' | 'N' | 'p' | 't' | 'u' => {
           is_value = i + 1 == text.length()

@@ -10,14 +10,51 @@ pub(all) enum Detected {
 }
 
 ///|
-/// `# shellcheck shell=...`、shebang の順に判定する。どちらもなければ None で、既定の方言を使う。
+/// `# shellcheck shell=...`、shebang の順に判定する。どちらもなければ None で、ファイル名か
+/// 既定の方言を使う。Zsh の補完関数の `#compdef` と `#autoload` は、shebang と同じに扱う。
 ///
-/// 拡張子で決まるのは `.bash` だけで、既定の方言と同じ結果になるため参照しない。
+/// ファイル名で決まる方言は含まない。
 pub fn detect(source : String) -> Detected? {
   if directive(source) is Some(detected) {
     return Some(detected)
   }
+  if source.has_prefix("#compdef") || source.has_prefix("#autoload") {
+    return Some(Supported(Zsh))
+  }
   shell_name(source).map(name => classify(source, name.0, name.1))
+}
+
+///|
+/// ファイル名だけで決まる方言。
+pub fn from_filename(filename : String) -> @syntax.Dialect? {
+  let name = filename[basename(filename, 0, filename.length()):]
+  if is_startup_file(filename) {
+    Some(if name.has_prefix(".z") { Zsh } else { Bash })
+  } else if name.has_suffix(".zsh") || name.has_suffix(".zsh-theme") {
+    Some(Zsh)
+  } else if name.has_suffix(".bats") {
+    Some(Bats)
+  } else if name.has_suffix(".bash") {
+    Some(Bash)
+  } else {
+    None
+  }
+}
+
+///|
+/// シェルが起動時に読み込むファイル。
+pub fn is_startup_file(filename : String) -> Bool {
+  filename[basename(filename, 0, filename.length()):]
+  is (".bashrc"
+  | ".bash_profile"
+  | ".bash_login"
+  | ".bash_logout"
+  | ".bash_aliases"
+  | ".zshrc"
+  | ".zshenv"
+  | ".zprofile"
+  | ".zlogin"
+  | ".zlogout")
 }
 
 ///|
@@ -41,6 +78,8 @@ fn classify(source : String, start : Int32, end : Int32) -> Detected {
   match source[start:end] {
     "sh" | "dash" | "ash" => Supported(Posix)
     "bash" => Supported(Bash)
+    "bats" => Supported(Bats)
+    "zsh" => Supported(Zsh)
     _ => Unsupported(start, end)
   }
 }

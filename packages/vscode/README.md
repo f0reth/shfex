@@ -1,8 +1,8 @@
 # shfex for VS Code
 
-A linter and formatter for POSIX sh and Bash scripts. It works on the desktop, in remote windows, and in VS Code for the Web, without installing anything else. Scripts are never sent anywhere.
+A linter and formatter for POSIX sh, Bash, Bats and Zsh scripts. It works on the desktop, in remote windows, and in VS Code for the Web, without installing anything else. Scripts are never sent anywhere.
 
-- Problems are reported while you type.
+- Problems are reported while you type. Variables are followed into sourced files, as they are saved on disk.
 - **Format Document** and format on save.
 - Quick fixes, including comments that suppress a rule.
 - **Fix All** applies every safe fix.
@@ -30,7 +30,7 @@ The nearest `shfex.json` or `shfex.jsonc`, and `.editorconfig`, are used as they
 These are not processed:
 
 - files excluded in the configuration, ignored by `.gitignore` or `.ignore`, or in `node_modules`
-- scripts of other shells, such as Zsh and Fish
+- scripts of other shells, such as Ksh and Fish
 - documents that cannot be saved, such as the original side of a diff
 
 | Setting | Description |

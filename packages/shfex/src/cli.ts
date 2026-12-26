@@ -26,7 +26,8 @@ Options for format:
 
 Common options:
   --config <path>               Use this configuration file for all files
-  --dialect <auto|posix|bash>   Shell dialect
+  --dialect <auto|posix|bash|bats|zsh>
+                                Shell dialect
   --stdin-filename <path>       File name that standard input is treated as
   --force-exclude               Apply exclusions to files given as arguments
   --backend <auto|js|wasm>      Backend (default: auto)
@@ -75,7 +76,7 @@ function commonOptions(values: CommonValues, positionals: string[], format?: Con
     stdinFilename,
     configPath: values.config === undefined ? undefined : absolute(values.config),
     forceExclude: values["force-exclude"],
-    overrides: { dialect: choice("dialect", values.dialect, ["auto", "posix", "bash"]), format },
+    overrides: { dialect: choice("dialect", values.dialect, ["auto", "posix", "bash", "bats", "zsh"]), format },
   };
 }
 

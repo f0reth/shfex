@@ -16,12 +16,17 @@ pub(all) struct Lexer {
   limit : Int32
   dialect : @syntax.Dialect
 }
+pub fn Lexer::at_closing_brace(Self, Int32) -> Bool
 pub fn Lexer::char(Self, Int32) -> Int32
 pub fn Lexer::name_end(Self, Int32) -> Int32
 pub fn Lexer::newline_length(Self, Int32) -> Int32
 pub fn Lexer::next(Self, Int32, Mode) -> @syntax.Token
+pub fn Lexer::parameter_flags_end(Self, Int32) -> Int32
 pub fn Lexer::parameter_name_end(Self, Int32) -> Int32
 pub fn Lexer::parameter_operator_end(Self, Int32) -> Int32
+pub fn Lexer::parameter_prefix_end(Self, Int32) -> Int32
+pub fn Lexer::zsh_parameter_operator_end(Self, Int32) -> Int32
+pub fn Lexer::zsh_target_end(Self, Int32) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Mode {

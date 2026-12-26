@@ -3,6 +3,8 @@
 fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
   if context.ancestors.is_empty() {
     context.errexit = Some(
+      // Bats は、テストとその準備を errexit が有効な状態で実行する。
+      context.options.dialect is Bats ||
       @dialect.shebang_options(context.source).any(option => {
         is_errexit(option, '-')
       }),
@@ -10,6 +12,24 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
   }
   match context.command_name(node) {
     Some("set") => context.track_errexit(node)
+    Some("setopt" | "unsetopt" as name) if context.options.dialect is Zsh => {
+      let has_errexit = @ast.SimpleCommand(node)
+        .arguments()
+        .any(word => {
+          let option = context.text(word).to_owned().to_lower()
+          option.replace_all(old="_", new="") == "errexit"
+        })
+      if has_errexit {
+        // 関数の中などで変更すると、以降の状態は判断できない。
+        context.errexit = if name == "setopt" &&
+          context.errexit is Some(_) &&
+          context.ancestors.length() == 1 {
+          Some(true)
+        } else {
+          None
+        }
+      }
+    }
     // Bash は、これがなければコマンド置換の中で errexit を解除する。
     Some("shopt") if context.ancestors.length() == 1 => {
       let texts = @ast.SimpleCommand(node)
@@ -22,7 +42,9 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
     Some("cd") if !context.exits_on_failure(node) => {
       let arguments = @ast.SimpleCommand(node).arguments()
       // `cd /` は失敗しない。
-      if arguments is [argument] && context.text(argument) == "/" {
+      if arguments is [.. options, argument] &&
+        context.text(argument) == "/" &&
+        options.all(option => context.text(option).has_prefix("-")) {
         return
       }
       guard context.unhandled_exit(node) is Some(exit) else { return }
@@ -75,8 +97,8 @@ fn Context::exits_on_failure(self : Context, node : @syntax.Node) -> Bool {
         @ast.Pipeline::Pipeline(parent)
         .prefixes()
         .any(token => token.text(self.source) == "!")
-      IfClause => is_condition(parent.children, child)
-      WhileClause | UntilClause => child.kind is List
+      IfClause | WhileClause | UntilClause =>
+        is_condition(parent.children, child)
       _ => false
     }
     // 終了ステータスを使うコマンドの内側では、`set -e` を実行しても効果がない。
@@ -177,8 +199,11 @@ fn Context::unhandled_exit(self : Context, node : @syntax.Node) -> String? {
           return Some(self.exit_command())
         }
         let is_result_used = match self.ancestors[:i] {
-          [.., { kind: FunctionDefinition, .. }, { kind: BraceGroup, .. }] =>
-            true
+          [
+            ..,
+            { kind: FunctionDefinition | TestDefinition, .. },
+            { kind: BraceGroup, .. },
+          ] => true
           [.., { kind, children, .. }] =>
             match kind {
               Subshell
@@ -255,9 +280,11 @@ fn is_background(list : @syntax.Node, node : @syntax.Node) -> Bool {
 }
 
 ///|
-/// `if` と `elif` の条件。後ろに `then` が続く。
+/// `if`、`elif`、`while`、`until` の条件。後ろに本体が続く。
 fn is_condition(children : Array[@syntax.Element], list : @syntax.Node) -> Bool {
-  let lists = children.filter(child => child is Node({ kind: List, .. }))
+  let lists = children.filter(child => {
+    child is Node({ kind: List | DoGroup | BraceGroup, .. })
+  })
   match lists.search_by(child => is_same(child, list)) {
     Some(i) => i % 2 == 0 && i + 1 < lists.length()
     None => false
@@ -265,11 +292,11 @@ fn is_condition(children : Array[@syntax.Element], list : @syntax.Node) -> Bool 
 }
 
 ///|
-/// 関数なら `return`、それ以外なら `exit`。
+/// 関数と、他のシェルから読み込まれるファイルなら `return`、それ以外なら `exit`。
 fn Context::exit_command(self : Context) -> String {
   for ancestor in self.ancestors.rev_iter() {
     match ancestor.kind {
-      FunctionDefinition => return "return"
+      FunctionDefinition | TestDefinition => return "return"
       Subshell
       | CommandSubstitution
       | BacktickSubstitution
@@ -277,5 +304,9 @@ fn Context::exit_command(self : Context) -> String {
       _ => ()
     }
   }
-  "exit"
+  if self.is_sourced {
+    "return"
+  } else {
+    "exit"
+  }
 }

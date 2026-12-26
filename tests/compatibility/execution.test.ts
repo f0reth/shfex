@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEngine } from "shfex";
 import { describe, expect, test } from "vitest";
-import { hasShells, SHELLS } from "./shells.mjs";
+import { availableShells, SHELLS } from "./shells.mjs";
 
-type Shell = (typeof SHELLS)[number];
+type Shell = keyof typeof SHELLS;
 const engine = await createEngine();
 
 /** 新しい一時ディレクトリで実行した結果。 */
@@ -30,24 +30,22 @@ function execute(shell: Shell, source: string) {
   }
 }
 
-const dialectOf = (shell: Shell) => (shell === "bash" ? "bash" : "posix");
-
 /** safe な修正だけを適用した結果。 */
 function fix(shell: Shell, source: string) {
-  const result = engine.fix(source, { dialect: dialectOf(shell) });
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect });
   if (!result.ok) throw new Error("the source is invalid");
   expect(result.appliedCount).toBeGreaterThan(0);
   return result.output;
 }
 
 function format(shell: Shell, source: string, lineEnding: "preserve" | "lf" = "preserve") {
-  const result = engine.format(source, { dialect: dialectOf(shell), lineEnding });
+  const result = engine.format(source, { dialect: SHELLS[shell].dialect, lineEnding });
   if (!result.ok) throw new Error("the source is invalid");
   expect(result.changed).toBe(true);
   return result.output;
 }
 
-describe.skipIf(!hasShells()).each(SHELLS)("%s", { timeout: 60_000 }, (shell) => {
+describe.each(availableShells)("%s", { timeout: 60_000 }, (shell) => {
   test.each([
     ["words", "a=`echo 'x  y'`; echo $a \"`echo 'p  q'`\" b`echo c`d \"$`echo x`\"\n"],
     ["nesting", "echo `echo \"$1\" | tr o 0` \"$(echo `echo $2`)\"\n"],
@@ -62,7 +60,8 @@ describe.skipIf(!hasShells()).each(SHELLS)("%s", { timeout: 60_000 }, (shell) =>
   });
 
   test("formatting keeps the behavior", () => {
-    const source = `f ( )
+    // Zsh では、`f ( )` は glob のグループになる。
+    const source = `f ${shell === "zsh" ? "()" : "( )"}
 {
   if [ "$1" = one ] ; then echo  yes >  out
   else  echo no 2>& 1 ; fi
@@ -108,7 +107,7 @@ echo "$a" ; cat  <<-A | tr a b ; echo   $?
 });
 
 // 元の `==` は POSIX で定義されず dash では失敗するため、修正後の結果を指定する。
-test.skipIf(!hasShells()).each(SHELLS)("SH009 is fixed to work in %s", (shell) => {
+test.each(availableShells)("SH009 is fixed to work in %s", (shell) => {
   const { output } = engine.fix('#!/bin/sh\n[ "$1" == one ] && echo yes\n') as { output: string };
   expect(execute(shell, output)).toEqual({ status: 0, stdout: "yes\n", stderr: "", files: [] });
 });

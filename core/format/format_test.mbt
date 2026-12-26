@@ -109,6 +109,9 @@ test "compound commands" {
     "for ((;;)){ a;}": "for ((;;)) { a; }\n",
     "select x in a;do b;done": "select x in a; do b; done\n",
     "function  f\n{ a;}": "function f { a; }\n",
+    "function f  if a;then b;fi": "function f if a; then b; fi\n",
+    "function f\n((1))": "function f ((1))\n",
+    "function f\n(a)": "function f (a)\n",
     "f  ( ) (a)": "f() (a)\n",
     "$ () { a;}": "$ () { a; }\n",
     "{ a\nb;}": "{\n\ta\n\tb\n}\n",
@@ -257,4 +260,87 @@ test "lf converts everything except for the suppressed ranges" {
     } {
     assert_eq(format(source, lf=true), expected, msg=source)
   }
+}
+
+///|
+test "Bats tests" {
+  assert_eq(
+    format("@test  \"a b\"   {\na\n  }\n@test c d { e;}", dialect=Bats),
+    "@test \"a b\" {\n\ta\n}\n@test c d { e; }\n",
+  )
+  for
+    source, expected in {
+      // 名前の空白は、テストの関数名に含まれる。
+      "@test  a   b  { c;}": "@test a   b { c; }\n",
+      "@test a (b) # 'c {d;}": "@test a (b) # 'c { d; }\n",
+      "@test a {}": "@test a { }\n",
+      "@test a {   }": "@test a { }\n",
+      "@test a { # }\n}": "@test a { # }\n}\n",
+      // `@test` の行に ` {` を加えると、名前が変わる。
+      "@test a  { f(){ b;}; }": "@test a { f(){ b;}; }\n",
+      "@test a { f()\n{ b;}; }": "@test a { f()\n{ b;}; }\n",
+      "@test a {{b,c}; }": "@test a {{b,c}; }\n",
+      "@test a { b  ${c}; }": "@test a { b ${c}; }\n",
+      "@test a {\nf(){ b;}\n}": "@test a {\n\tf() { b; }\n}\n",
+    } {
+    assert_eq(format(source, dialect=Bats), expected, msg=source)
+  }
+}
+
+///|
+test "Zsh" {
+  for
+    source, expected in {
+      "if [[ a ]] {\nb\nc } elif (( d ))   {e}   else { f\n}": "if [[ a ]] {\n\tb\n\tc\n} elif (( d )) { e; } else {\n\tf\n}\n",
+      "if (( a ))   b": "if (( a )) b\n",
+      "if (a) then b; fi": "if (a); then b; fi\n",
+      "{ a }  always  {\nb }": "{ a; } always {\n\tb\n}\n",
+      "for a ( 1   2 )   { b }": "for a (1 2) { b; }\n",
+      "for a (1 2);  do\nb;done": "for a (1 2); do\n\tb\ndone\n",
+      "for a in 1 2\n b": "for a in 1 2\n\tb\n",
+      "for a in 1 2\n{ b\n}": "for a in 1 2; {\n\tb\n}\n",
+      "foreach a (1)\nb\nend": "foreach a (1)\n\tb\nend\n",
+      "foreach a (1);b;  end": "foreach a (1); b; end\n",
+      "repeat 3 {a}": "repeat 3 { a; }\n",
+      "repeat 3 do a; done": "repeat 3; do a; done\n",
+      "()\n{ a\n}  b >  c": "() {\n\ta\n} b >c\n",
+      "function  { a }  b": "function { a; } b\n",
+      "function   f () {a}": "function f() { a; }\n",
+      "f   g ()   a": "f g() a\n",
+      "case a {\nb) c;|\n  (d|e)f) g\n}": "case a {\nb) c ;|\n(d|e)f) g\n}\n",
+      "case a in (not  ok*)  b;; esac": "case a in (not  ok*) b ;; esac\n",
+      "a  &!\nb >>|  c": "a &!\nb >>|c\n",
+      // 空白を除くと、プロセス置換や別の演算子になる。
+      "a >  (b)": "a > (b)\n",
+      "a >  !b": "a > !b\n",
+      "a <  =(b)": "a < =(b)\n",
+      "a <  <1-10>.txt": "a < <1-10>.txt\n",
+      "a >  <->": "a > <->\n",
+      "<a  while b; do c; done": "<a while b; do c; done\n",
+      "a=(  *(.)  ${(s: :)b} )": "a=(*(.) ${(s: :)b})\n",
+      "echo   $a[1]  $( b  c )": "echo $a[1] $(b c)\n",
+      "{ echo a}": "{ echo a; }\n",
+      "{ echo a}}": "{ echo a}}\n",
+      "{ if a; then b; fi}": "{ if a; then b; fi; }\n",
+      "{ [[ a ]]}": "{ [[ a ]]; }\n",
+      "( )": "( )\n",
+      "function f\na": "function f; a\n",
+      ">a  ((1;2))  >b": ">a ((1;2)) >b\n",
+      ">a \\\n((1))": ">a \\\n\t((1))\n",
+      "function f;  (a)": "function f; (a)\n",
+      "function f\n(a)": "function f; (a)\n",
+      "function;  (a)": "function; (a)\n",
+      "function f  (a)": "function f (a)\n",
+      "function f () ; (a)": "function f() (a)\n",
+      "a() { }": "a() { }\n",
+    } {
+    assert_eq(format(source, dialect=Zsh), expected, msg=source)
+  }
+}
+
+///|
+test "a heredoc delimited by `!`" {
+  let source = "cat <<!\na\n!\n"
+  assert_eq(format(source), source)
+  assert_eq(format(source, dialect=Zsh), source)
 }

@@ -186,7 +186,12 @@ fn Parser::after_continuations(
 
 ///|
 fn Parser::is_posix(self : Parser) -> Bool {
-  self.lexer.dialect is Posix
+  !self.lexer.dialect.is_extended()
+}
+
+///|
+fn Parser::is_zsh(self : Parser) -> Bool {
+  self.lexer.dialect is Zsh
 }
 
 ///|

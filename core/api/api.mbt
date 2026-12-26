@@ -30,7 +30,12 @@ priv enum Analysis {
   /// 未対応の方言。ソースは解析しない。
   Unsupported(@diagnostic.Diagnostic)
   /// `is_known` は、方言がオプションかソースの記述で決まったかどうか。
-  Analyzed(@syntax.Dialect, @parser.Parsed, is_known~ : Bool)
+  Analyzed(
+    @syntax.Dialect,
+    @parser.Parsed,
+    is_known~ : Bool,
+    filename~ : String?,
+  )
 }
 
 ///|
@@ -40,14 +45,16 @@ fn analyze(
   options : Map[String, Json],
 ) -> Analysis raise @config.InvalidInput {
   let specified = @config.dialect(options, "")
-  ignore(@config.optional(options, "", "filename", @config.string))
-  let (dialect, is_known) : (@syntax.Dialect, Bool) = match specified {
-    Some("posix") => (Posix, true)
-    Some("bash") => (Bash, true)
-    _ =>
+  let filename = @config.optional(options, "", "filename", @config.string)
+  let named = filename.bind(@dialect.from_filename)
+  let (dialect, is_known) : (@syntax.Dialect, Bool) = match
+    specified.bind(@syntax.Dialect::from_name) {
+    Some(dialect) => (dialect, true)
+    // Bats は、shebang にかかわらず `@test` を変換してから Bash で実行する。
+    None if named is Some(Bats) => (Bats, true)
+    None =>
       match @dialect.detect(source) {
         Some(Supported(dialect)) => (dialect, true)
-        None => (Bash, false)
         Some(Unsupported(start, end)) =>
           return Unsupported({
             code: "unsupported-dialect",
@@ -57,9 +64,20 @@ fn analyze(
             end,
             fixes: [],
           })
+        // `.bash` のファイルにも、実行するシェルを示す shebang は必要。
+        None =>
+          match named {
+            Some(Zsh) => (Zsh, true)
+            Some(dialect) =>
+              (
+                dialect,
+                filename is Some(name) && @dialect.is_startup_file(name),
+              )
+            None => (Bash, false)
+          }
       }
   }
-  Analyzed(dialect, @parser.parse(source, dialect), is_known~)
+  Analyzed(dialect, @parser.parse(source, dialect), is_known~, filename~)
 }
 
 ///|
@@ -80,35 +98,70 @@ fn rule_filter(
 }
 
 ///|
+/// パスごとの内容。存在しないファイルは null。
+fn file_contents(
+  fields : Map[String, Json],
+  key : String,
+) -> Map[String, String?] raise @config.InvalidInput {
+  let files : Map[String, String?] = Map([])
+  for
+    path, content in @config.object(
+      fields.get(key).unwrap_or(Json::null()),
+      key,
+    ) {
+    files[path] = match content {
+      String(text) => Some(text)
+      Null => None
+      _ =>
+        raise @config.InvalidInput(
+          "\{key}[\{@config.to_json_text(Json::string(path))}] must be a string or null",
+        )
+    }
+  }
+  files
+}
+
+///|
+fn sources(
+  options : Map[String, Json],
+) -> Map[String, String?] raise @config.InvalidInput {
+  if options.contains("sources") {
+    file_contents(options, "sources")
+  } else {
+    Map([])
+  }
+}
+
+///|
 #export_name("lint")
 pub fn lint(source : String, options : String) -> String {
   respond(() => {
     let options = parse_object(options)
     let is_enabled = rule_filter(options)
+    let sources = sources(options)
     match analyze(source, options) {
       Unsupported(diagnostic) =>
         {
           "dialect": Json::null(),
           "syntaxValid": false,
           "diagnostics": @diagnostic.to_json([diagnostic], source),
+          "missingSources": [],
         }
-      Analyzed(dialect, parsed, is_known~) =>
+      Analyzed(dialect, parsed, is_known~, filename~) => {
+        let report = @linter.lint(source, parsed, {
+          dialect,
+          is_dialect_known: is_known,
+          is_enabled,
+          filename,
+          sources,
+        })
         {
-          "dialect": if dialect is Posix {
-            "posix"
-          } else {
-            "bash"
-          },
+          "dialect": Json::string(dialect.name()),
           "syntaxValid": Json::boolean(parsed.errors.is_empty()),
-          "diagnostics": @diagnostic.to_json(
-            @linter.lint(source, parsed, {
-              dialect,
-              is_dialect_known: is_known,
-              is_enabled,
-            }),
-            source,
-          ),
+          "diagnostics": @diagnostic.to_json(report.diagnostics, source),
+          "missingSources": string_array(report.missing_sources),
         }
+      }
     }
   })
 }
@@ -165,15 +218,18 @@ pub fn fix(source : String, options : String) -> String {
     let allows_unsafe = @config.optional(
       options, "", "unsafeFixes", @config.boolean,
     ).unwrap_or(false)
+    let sources = sources(options)
     match analyze(source, options) {
       Unsupported(diagnostic) => failure(source, [diagnostic])
       Analyzed(_, parsed, ..) if !parsed.errors.is_empty() =>
         failure(source, @linter.syntax_errors(parsed))
-      Analyzed(dialect, first, is_known~) => {
+      Analyzed(dialect, first, is_known~, filename~) => {
         let options : @linter.Options = {
           dialect,
           is_dialect_known: is_known,
           is_enabled,
+          filename,
+          sources,
         }
         let { output, applied_count, remaining, } = @fixer.fix(
           source,
@@ -186,7 +242,7 @@ pub fn fix(source : String, options : String) -> String {
               @parser.parse(output, dialect)
             }
             if parsed.errors.is_empty() {
-              Some(@linter.lint(output, parsed, options))
+              Some(@linter.lint(output, parsed, options).diagnostics)
             } else {
               None
             }
@@ -221,17 +277,7 @@ fn config_request(
   // 必須項目の欠落は、型の誤りと同じエラーにする。
   let required = key => request.get(key).unwrap_or(Json::null())
   let target = @config.string(required("target"), "target")
-  let files : Map[String, String?] = Map([])
-  for path, content in @config.object(required("files"), "files") {
-    files[path] = match content {
-      String(text) => Some(text)
-      Null => None
-      _ =>
-        raise @config.InvalidInput(
-          "files[\{@config.to_json_text(Json::string(path))}] must be a string or null",
-        )
-    }
-  }
+  let files = file_contents(request, "files")
   {
     target,
     config_path: @config.optional(request, "", "configPath", @config.string),

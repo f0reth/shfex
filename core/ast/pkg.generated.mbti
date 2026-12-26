@@ -12,6 +12,10 @@ pub fn dump(String, @parser.Parsed) -> String
 // Errors
 
 // Types and methods
+pub(all) struct AlwaysClause(@syntax.Node)
+pub fn AlwaysClause::bodies(Self) -> Array[List]
+pub fn AlwaysClause::redirects(Self) -> Array[Redirect]
+
 pub(all) struct AndOr(@syntax.Node)
 pub fn AndOr::commands(Self) -> Array[Command]
 pub fn AndOr::operators(Self) -> Array[@syntax.Token]
@@ -60,7 +64,10 @@ pub(all) enum Command {
   ArithmeticFor(ArithmeticFor)
   Case(CaseClause)
   Function(FunctionDefinition)
+  Test(TestDefinition)
   Coproc(Coproc)
+  Repeat(RepeatClause)
+  Always(AlwaysClause)
   Arithmetic(ArithmeticCommand)
   Conditional(ConditionalCommand)
 }
@@ -76,13 +83,15 @@ pub fn Coproc::name(Self) -> @syntax.Token?
 
 pub(all) struct ForClause(@syntax.Node)
 pub fn ForClause::body(Self) -> List
-pub fn ForClause::name(Self) -> Word?
+pub fn ForClause::names(Self) -> Array[Word]
 pub fn ForClause::redirects(Self) -> Array[Redirect]
 pub fn ForClause::words(Self) -> Array[Word]?
 
 pub(all) struct FunctionDefinition(@syntax.Node)
+pub fn FunctionDefinition::arguments(Self) -> Array[Word]
 pub fn FunctionDefinition::body(Self) -> Command?
-pub fn FunctionDefinition::name(Self) -> Word?
+pub fn FunctionDefinition::names(Self) -> Array[Word]
+pub fn FunctionDefinition::redirects(Self) -> Array[Redirect]
 
 pub(all) struct IfClause(@syntax.Node)
 pub fn IfClause::branches(Self) -> Array[(List, List)]
@@ -99,6 +108,7 @@ pub fn Loop::redirects(Self) -> Array[Redirect]
 
 pub(all) struct ParameterExpansion(@syntax.Node)
 pub fn ParameterExpansion::name(Self) -> @syntax.Token?
+pub fn ParameterExpansion::nested(Self) -> @syntax.Node?
 pub fn ParameterExpansion::operator(Self) -> @syntax.Token?
 pub fn ParameterExpansion::prefix(Self) -> @syntax.Token?
 pub fn ParameterExpansion::subscript(Self) -> @syntax.Node?
@@ -114,6 +124,11 @@ pub fn Redirect::descriptor(Self) -> @syntax.Token?
 pub fn Redirect::operator(Self) -> @syntax.Token?
 pub fn Redirect::target(Self) -> Word?
 
+pub(all) struct RepeatClause(@syntax.Node)
+pub fn RepeatClause::body(Self) -> List
+pub fn RepeatClause::count(Self) -> Word?
+pub fn RepeatClause::redirects(Self) -> Array[Redirect]
+
 pub(all) struct SimpleCommand(@syntax.Node)
 pub fn SimpleCommand::arguments(Self) -> Array[@syntax.Node]
 pub fn SimpleCommand::assignments(Self) -> Array[Assignment]
@@ -127,6 +142,10 @@ pub(all) struct Statement {
 
 pub(all) struct Substitution(@syntax.Node)
 pub fn Substitution::body(Self) -> List
+
+pub(all) struct TestDefinition(@syntax.Node)
+pub fn TestDefinition::body(Self) -> Command?
+pub fn TestDefinition::name(Self) -> @syntax.Token?
 
 pub(all) struct Word(@syntax.Node)
 pub fn Word::literal(Self, String) -> StringView?

@@ -1,0 +1,36 @@
+// Generated file, DON'T EDIT IT
+package "f0reth/shfex/semantic"
+
+import {
+  "f0reth/shfex/parser",
+  "f0reth/shfex/syntax",
+}
+
+// Values
+pub fn analyze(String, @parser.Parsed, @syntax.Dialect, String?, Map[String, String?]) -> Program
+
+// Errors
+
+// Types and methods
+type Access
+
+pub struct Program {
+  missing : Array[String]
+  is_library : Bool
+  // private fields
+}
+pub fn Program::is_variable(Self, String) -> Bool
+pub fn Program::lost(Self) -> Array[Reference]
+pub fn Program::undefined(Self) -> Array[Reference]
+pub fn Program::unused(Self, Bool) -> Array[Reference]
+
+pub struct Reference {
+  name : String
+  start : Int32
+  end : Int32
+  // private fields
+}
+
+// Type aliases
+
+// Traits

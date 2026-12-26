@@ -19,7 +19,7 @@ async function loadWorkload(backend, workload) {
   if (workload === "baseline") return (source) => source;
   if (!workload.startsWith("engine.")) {
     const core = await loadBench(backend);
-    return workload === "parse" ? (source) => core.parse(source, false) : core[workload];
+    return workload === "parse" ? (source) => core.parse(source, "bash") : core[workload];
   }
   const { createEngine } = await import("../packages/shfex/dist/node.js");
   const engine = await createEngine({ backend });

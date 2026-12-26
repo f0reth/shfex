@@ -43,12 +43,12 @@ const BROKEN = "#!/bin/sh\nif a; then\n";
 
 describe("check", () => {
   test("prints one-based positions and fails on warnings", () => {
-    write({ "a.sh": '#!/bin/sh\n[ "$a" == b ] && echo $name\n' });
+    write({ "a.sh": '#!/bin/sh\n[ "$1" == b ] && echo $1\n' });
     expect(run(["check", "a.sh"])).toEqual({
       status: 1,
       stdout: [
         "a.sh:2:8: error SH009 `==` is not defined for `[` in POSIX sh; use `=`",
-        "a.sh:2:23: warning SH001 `$name` is unquoted and undergoes word splitting and globbing",
+        "a.sh:2:23: warning SH001 `$1` is unquoted and undergoes word splitting and globbing",
         "",
       ].join("\n"),
       stderr: "",
@@ -59,7 +59,7 @@ describe("check", () => {
     ["no diagnostics", CLEAN, 0],
     ["info only", "#!/bin/sh\na=`date`\n", 0],
     ["syntax errors", BROKEN, 1],
-    ["an unsupported dialect", "#!/bin/zsh\n", 2],
+    ["an unsupported dialect", "#!/bin/ksh\n", 2],
     ["invalid UTF-8", new Uint8Array([0x65, 0xff]), 2],
     ["a missing file", null, 2],
   ])("exits according to the result: %s", (_name, content, status) => {
@@ -145,9 +145,50 @@ describe("check", () => {
   });
 
   test("--dialect wins over the shebang", () => {
-    write({ "a.sh": "#!/bin/zsh\na=(1)\necho hi\n" });
+    write({ "a.sh": "#!/bin/ksh\na=(1)\necho \"${a[0]}\"\n" });
     expect(run(["check", "--dialect", "bash", "a.sh"]).status).toBe(0);
     expect(run(["check", "--dialect", "posix", "a.sh"]).stdout).toContain("SH010");
+  });
+
+  test("sourced files are read to resolve variables", () => {
+    write({
+      "bin/a.sh": '#!/bin/bash\n. "$(dirname "$0")/../lib/a.sh"\necho "$name" "$undefined"\nunused=1\n',
+      "bin/missing.sh": '#!/bin/bash\n. ./missing/lib.sh\necho "$name"\n',
+      "lib/a.sh": "\ufeff#!/bin/bash\n. ./b.sh\n",
+      "lib/b.sh": "#!/bin/bash\nname=1\n",
+    });
+    const expected = [
+      "bin/a.sh:3:15: warning SH017 `undefined` is not assigned in this scope",
+      "bin/a.sh:4:1: warning SH016 `unused` is never used",
+      "",
+    ].join("\n");
+    expect(run(["check", "bin"])).toEqual({ status: 1, stdout: expected, stderr: "" });
+    expect(run(["check", "a.sh"], { cwd: "bin" }).stdout).toBe(expected.replaceAll("bin/", ""));
+    const { files } = JSON.parse(run(["check", "--output-format", "json", "bin/a.sh"]).stdout);
+    expect(Object.keys(files[0])).toEqual(["path", "dialect", "syntaxValid", "diagnostics", "appliedCount"]);
+    write({ "bin/a.sh": "#!/bin/bash\n. ../lib/a.sh\necho $name `date`\n" });
+    expect(run(["check", "--fix", "bin/a.sh"]).stdout).not.toContain("SH017");
+  });
+
+  test("sourced files are resolved from --stdin-filename", () => {
+    write({ "bin/lib.sh": "name=1\n" });
+    for (const path of [join("bin", "a.sh"), join(root, "bin", "a.sh")]) {
+      const { stdout } = run(["check", "--dialect", "bash", "--stdin-filename", path, "-"], {
+        input: '. ./lib.sh\necho "$name" "$undefined"\n',
+      });
+      expect(stdout).toBe(`${path}:2:15: warning SH017 \`undefined\` is not assigned in this scope\n`);
+    }
+  });
+
+  test("a sourced file can be named __proto__", () => {
+    write({ "a.sh": '#!/bin/bash\nsource __proto__\necho "$foo"\n', ["__proto__"]: "foo=ok\n" });
+    expect(run(["check", "a.sh"])).toEqual({ status: 0, stdout: "", stderr: "" });
+  });
+
+  test.skipIf(process.platform === "win32")("sourced named pipes are not read", () => {
+    write({ "a.sh": '#!/bin/bash\n. ./pipe\necho "$name"\n' });
+    execFileSync("mkfifo", [join(root, "pipe")]);
+    expect(run(["check", "a.sh"])).toEqual({ status: 0, stdout: "", stderr: "" });
   });
 
   test("backends agree", () => {
@@ -255,7 +296,7 @@ describe("standard input", () => {
 
   test.each([
     ["syntax errors", BROKEN],
-    ["an unsupported dialect", "#!/bin/zsh\n"],
+    ["an unsupported dialect", "#!/bin/ksh\n"],
   ])("a failure writes nothing to standard output: %s", (_name, input) => {
     for (const args of [["format", "-"], ["check", "--fix", "-"]]) {
       expect(run(args, { input })).toMatchObject({ status: 2, stdout: "", stderr: expect.stringMatching(/./) });
@@ -281,9 +322,14 @@ describe("discovery", () => {
     write({
       "z.sh": CLEAN,
       "a.bash": CLEAN,
+      "test.bats": "@test \"a\" { b; }\n",
       ".github/run": "#!/usr/bin/env -S bash -e\n",
       ".envrc": "#!/usr/bin/env bash\n",
-      "zsh.sh": "#!/bin/zsh\n",
+      "a.zsh": "() { :; }\n",
+      "b.zsh-theme": CLEAN,
+      ".bashrc": "echo\n",
+      ".zshrc": "echo\n",
+      _a: "#compdef a\n",
       ksh: "# shellcheck shell=ksh\n",
       "ksh.sh": "# shellcheck shell=ksh\n",
       python: "#!/usr/bin/env python3\n",
@@ -292,11 +338,21 @@ describe("discovery", () => {
       ".git/hooks/x.sh": CLEAN,
       "node_modules/x/x.sh": CLEAN,
     });
-    expect(found()).toEqual([".envrc", ".github/run", "a.bash", "z.sh"]);
+    expect(found()).toEqual([
+      ".bashrc", ".envrc", ".github/run", ".zshrc", "_a", "a.bash", "a.zsh", "b.zsh-theme", "test.bats", "z.sh",
+    ]);
     expect(run(["check"]).status).toBe(0);
-    expect(found(["z.sh", ".", "./z.sh", "a.txt"])).toEqual([".envrc", ".github/run", "a.bash", "a.txt", "z.sh"]);
+    expect(found(["z.sh", ".", "./z.sh", "a.txt"])).toEqual([
+      ".bashrc", ".envrc", ".github/run", ".zshrc", "_a", "a.bash", "a.txt", "a.zsh", "b.zsh-theme", "test.bats", "z.sh",
+    ]);
     expect(found(["node_modules/x"])).toEqual(["node_modules/x/x.sh"]);
-    expect(found([".."], ".github")).toEqual(["../.envrc", "../a.bash", "../z.sh", "run"]);
+    expect(found([".."], ".github")).toEqual([
+      "../.bashrc", "../.envrc", "../.zshrc", "../_a", "../a.bash", "../a.zsh", "../b.zsh-theme", "../test.bats", "../z.sh", "run",
+    ]);
+    // Bats は shebang を見ない。
+    write({ "bats/a.bats": "#!/bin/ksh\n@test \"a\" { b; }\n" });
+    expect(found(["bats"])).toEqual(found(["bats/a.bats"]));
+    expect(found(["bats"])).toEqual(["bats/a.bats"]);
   });
 
   test("symbolic links are followed only when given as arguments", (context) => {
@@ -320,12 +376,12 @@ describe("discovery", () => {
     write({
       "shfex.jsonc": `{
         // コメント
-        "files": { "extendInclude": ["*.txt", "zsh.*"], "exclude": ["vendor/**"] },
+        "files": { "extendInclude": ["*.txt", "ksh.*"], "exclude": ["vendor/**"] },
         "lint": { "exclude": ["f.sh"] },
         "format": { "exclude": ["l.sh"] },
       }`,
       "a.txt": UNFORMATTED,
-      "zsh.txt": "#!/bin/zsh\n",
+      "ksh.txt": "#!/bin/ksh\n",
       "vendor/a.sh": UNFORMATTED,
       "f.sh": UNFORMATTED,
       "l.sh": UNFORMATTED,
@@ -458,7 +514,7 @@ describe("discovery", () => {
 });
 
 describe("configuration", () => {
-  const WARNING = "#!/bin/sh\necho $a\n";
+  const WARNING = "#!/bin/sh\necho $1\n";
 
   test("the nearest file wins, extends is resolved and --config replaces the search", () => {
     write({
@@ -515,7 +571,7 @@ describe("usage", () => {
     [["check", "-", "a.sh"]],
     [["check", "--stdin-filename", "a.sh"]],
     [["check", "--backend", "native"]],
-    [["check", "--dialect", "zsh"]],
+    [["check", "--dialect", "fish"]],
     [["format", "--fix"]],
     [["format", "--line-ending", "crlf"]],
   ])("invalid arguments: %j", (args) => {

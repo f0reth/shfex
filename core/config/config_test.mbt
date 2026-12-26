@@ -78,7 +78,7 @@ test "invalid values" {
       "[]": "the configuration must be an object",
       "{\"a\":1}": "unknown key: \"a\"",
       "{\"lint\":{\"a\":1}}": "unknown key: \"lint.a\"",
-      "{\"dialect\":\"zsh\"}": "dialect must be \"auto\", \"posix\" or \"bash\": \"zsh\"",
+      "{\"dialect\":\"ksh\"}": "dialect must be \"auto\", \"posix\", \"bash\", \"bats\" or \"zsh\": \"ksh\"",
       "{\"$schema\":1}": "$schema must be a string",
       "{\"extends\":1}": "extends must be an array of strings",
       "{\"lint\":{\"ignore\":[\"SH999\"]}}": "lint.ignore contains an unknown rule: \"SH999\"",

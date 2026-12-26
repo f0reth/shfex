@@ -1,16 +1,34 @@
 ///|
+fn run(
+  source : String,
+  is_enabled : (String) -> Bool,
+  dialect~ : @syntax.Dialect = Bash,
+  is_dialect_known~ : Bool = true,
+  filename? : String,
+  sources~ : Map[String, String?] = Map([]),
+) -> @lint.Report {
+  @lint.lint(source, @parser.parse(source, dialect), {
+    dialect,
+    is_dialect_known,
+    is_enabled,
+    filename,
+    sources,
+  })
+}
+
+///|
 /// `code` のルールの結果。`該当箇所` または `該当箇所 => 修正後のソース`（safe でなければ `?>`）。
 fn check(
   code : String,
   source : String,
   dialect~ : @syntax.Dialect = Bash,
 ) -> Array[String] {
-  let diagnostics = @lint.lint(source, @parser.parse(source, dialect), {
-    dialect,
-    is_dialect_known: true,
-    // 無効なルールへの抑制は、未使用として報告されない。
-    is_enabled: enabled => enabled == code || code == "unused-suppression",
-  })
+  // 無効なルールへの抑制は、未使用として報告されない。
+  let diagnostics = run(
+      source,
+      enabled => enabled == code || code == "unused-suppression",
+      dialect~,
+    ).diagnostics
   diagnostics
   .filter(diagnostic => diagnostic.code == code)
   .map(diagnostic => {
@@ -263,11 +281,7 @@ test "SH008 test-missing-spaces" {
   })
   // `a='! '` なら `[ ! =b ]` となり偽になるため、常に真とは断定しない。
   let source = "[ $a=b ]"
-  let diagnostics = @lint.lint(source, @parser.parse(source, Bash), {
-    dialect: Bash,
-    is_dialect_known: true,
-    is_enabled: code => code == "SH008",
-  })
+  let diagnostics = run(source, code => code == "SH008").diagnostics
   assert_eq(diagnostics.map(diagnostic => diagnostic.message), [
     "this may be a comparison without spaces around the operator",
   ])
@@ -369,11 +383,7 @@ test "SH014 crlf-line-ending" {
 ///|
 test "SH015 missing-shebang" {
   let count = (source, is_dialect_known) => {
-    @lint.lint(source, @parser.parse(source, Bash), {
-      dialect: Bash,
-      is_dialect_known,
-      is_enabled: code => code == "SH015",
-    }).length()
+    run(source, code => code == "SH015", is_dialect_known~).diagnostics.length()
   }
   assert_eq(count("a", false), 1)
   assert_eq(count("a", true), 0)
@@ -381,13 +391,11 @@ test "SH015 missing-shebang" {
 }
 
 ///|
-/// すべてのルールの結果を `行:コード` で表す。
+/// 変数の解析を除く、すべてのルールの結果を `行:コード` で表す。
 fn codes(source : String, ignore~ : String = "") -> String {
-  let diagnostics = @lint.lint(source, @parser.parse(source, Bash), {
-    dialect: Bash,
-    is_dialect_known: true,
-    is_enabled: code => code != ignore,
-  })
+  let diagnostics = run(source, code => {
+      code != ignore && !(code is ("SH016" | "SH017"))
+    }).diagnostics
   let index = @syntax.LineIndex::new(source)
   diagnostics
   .map(diagnostic => {
@@ -481,11 +489,7 @@ test "unused suppressions" {
   })
   // 一部の対象だけが使われていない。
   let source = "# shfex-ignore SH002, SH001 , SH004: 理由\nrm $a"
-  let diagnostics = @lint.lint(source, @parser.parse(source, Bash), {
-    dialect: Bash,
-    is_dialect_known: true,
-    is_enabled: _ => true,
-  })
+  let diagnostics = run(source, code => code != "SH017").diagnostics
   assert_eq(diagnostics.map(diagnostic => diagnostic.message), [
     "nothing is suppressed for `SH002`, `SH004`",
   ])
@@ -498,4 +502,504 @@ test "unused suppressions" {
   assert_eq(codes("# shfex-ignore SH001\na", ignore="SH001"), "")
   assert_eq(codes("# shfex-ignore format\na"), "")
   assert_eq(codes("# shfex-ignore SH001\na\n)"), "3:syntax-error")
+}
+
+///|
+/// SH016 から SH018 の該当箇所。`sources` は、`source` で読み込むファイル。
+fn variables(
+  code : String,
+  source : String,
+  sources~ : Map[String, String?] = Map([]),
+  dialect~ : @syntax.Dialect = Bash,
+) -> Array[String] {
+  run(
+    source,
+    enabled => enabled == code,
+    dialect~,
+    filename="bin/main.sh",
+    sources~,
+  ).diagnostics.map(diagnostic => {
+    source[diagnostic.start:diagnostic.end].to_owned()
+  })
+}
+
+///|
+test "SH016 unused-variable" {
+  for
+    source, expected in {
+      "a=1; run": ["a"],
+      "a=1; a=2; run": ["a"],
+      "f() { local a=1; run; }": ["a"],
+      "f() { local a; run; }": ["a"],
+      "declare -A map; run": ["map"],
+      "a=(1 2); run": ["a"],
+      "readonly a=1; run": ["a"],
+      "((a = 1)); run": ["a"],
+      "printf -v a x; run": [],
+      // 別の関数の変数は、呼び出していなければ見えない。
+      "f() { local a=1; run; }; g() { local a=2; echo $a; }; f; g": ["a"],
+      // ローカル変数の参照は、同名のグローバル変数の参照ではない。
+      "a=1; f() { local a=2; echo $a; }; f": ["a"],
+      "set -- --abc; a=1; run": ["a"],
+      "set b -a; a=1; run": ["a"],
+      "set +a; a=1; run": ["a"],
+      "set +o allexport; a=1; run": ["a"],
+      "set -o pipefail; a=1; run": ["a"],
+      "a=1; f() { local a; a=2; (echo $((a + 1))); }; f": ["a"],
+    } {
+    assert_eq(variables("SH016", source), expected, msg=source)
+  }
+  for
+    source in [
+      "a=1; echo $a", "a=1; echo \"${a[0]}\"", "a=1; echo $((a + 1))", "a=1; ((a > 0)) && run",
+      "a=1; echo ${b:a:1}", "a=1; [[ $x -eq a ]]", "a=1; [ -v a ]", "a=1; trap 'rm $a' EXIT",
+      "a=1; sh -c \"echo \\${a}\"", "a=1; cat <<E\n$a\nE", "a=1; echo `echo \\$a`",
+      "a=1 run", "export a=1; run", "a=1; export a; run", "declare -x a=1; run",
+      "set -a; a=1; run", "set -eu -o pipefail -o allexport; a=1; run", "set +e -ua -- b; a=1; run",
+      "PATH=/bin; run", "IFS=,; run", "_a=1; run", "a=1; run a", "read -r a b; echo $a",
+      "for a in 1 2; do run; done", "local_a=1; eval \"$x\"; run", "a=1; echo ${!b}",
+      "f() { local -n r=$1; r=1; }; f a; run",
+      // 呼び出し先では、ローカル変数が見える。
+       "f() { local a=1; g; }; g() { echo $a; }; f", "f() { local a=1; run g; }; g() { echo $a; }; f",
+      "f() { local a=1; trap 'g 1' EXIT; }; g() { echo $a; }; f", "f() { local a=1; \"$1\"; }; g() { echo $a; }; f g",
+      "f() { local a; g; echo $a; }; g() { a=1; }; f", "f() { local a rest; read -r a rest; echo $a; }; f",
+      // 定義だけのファイルは、他のファイルから読み込まれる。
+       "a=1", "a=1\nif [ -z \"$b\" ]; then b=2; fi\nf() { echo $b; }", "a=1; . ./unknown.sh; run",
+      "a=1; \\. ./unknown.sh; run",
+      // ローカル変数の宣言より前か、宣言されるとは限らなければ、グローバル変数を参照しうる。
+       "a=1; f() { local a=$a; echo $a; }; f", "a=1; f() { local a=2 b=$a; echo $a $b; }; f",
+      "a=1; f() { local a=2 & echo $a; }; f", "a=1; f() { echo $a; local a=2; }; f",
+      "a=1; f() { if run; then local a=2; fi; echo $a; }; f", "a=1; f() { if run; then local a=2; else echo $a; fi; }; f",
+      "a=1; f() { run && local a=2; echo $a; }; f", "a=1; f() { local a=2; trap 'echo $a' EXIT; }; f",
+      "a=1; f() { local a=2; g; }; g() { echo $a; }; f", "g() { a=1; }; f() { local a; g; echo $a; }; f",
+      // 算術式の値。
+       "a=1; let b=a+1; echo $b", "a=1; let b+=a; echo $b", "a=1; let 'b=a+1'; echo $b",
+      "a=1; declare -i b=a+1; echo $b", "f() { local a=1; local -i b=\"a + 1\"; echo $b; }; f",
+    ] {
+    assert_eq(variables("SH016", source), [], msg=source)
+  }
+  for
+    source in [
+      "declare -i b; a=1; b=a+1; echo $b", "declare -i b; a=1; b+=a; echo $b", "f() { b=a+1; }; declare -i b; a=1; f; echo $b",
+      "f() { local -i b; local a=1; b=a+1; echo $b; }; f",
+    ] {
+    assert_eq(variables("SH016", source), [], msg=source)
+  }
+  assert_eq(
+    variables("SH016", "integer b; a=1; b=a+1; echo $b; run", dialect=Zsh),
+    [],
+  )
+  assert_eq(variables("SH016", "a=1; declare b=a; echo $b"), ["a"])
+  assert_eq(variables("SH016", "declare -i c=1; a=1; b=a; echo $b $c"), ["a"])
+  // dash の `local a` は、外側の値を引き継ぐ。
+  let inherited = "a=1; f() { local a; echo $a; }; f"
+  assert_eq(variables("SH016", inherited), ["a"])
+  assert_eq(variables("SH016", inherited, dialect=Posix), [])
+}
+
+///|
+test "SH017 undefined-variable" {
+  for
+    source, expected in {
+      "echo $a": ["$a"],
+      "echo $a $a": ["$a"],
+      "echo ${a%x}": ["a"],
+      "((a > 1)); run": ["a"],
+      "echo `echo \\$a`": ["\\$a"],
+      "f() { local a=1; echo $a; }; f; echo $a": ["$a"],
+      "f() { local a=1; echo $a; }; g() { echo $a; }; f; g": ["$a"],
+      "a=x true; echo $a": ["$a"],
+      "a=x export b; echo $a": ["$a"],
+      "f() { a=x true; echo $a; }; f": ["$a"],
+      "f() { a=x true; }; f; echo $a": ["$a"],
+      "f() { echo $a; }; a=x true; f": ["$a"],
+      "f() { echo $a; }; g() { :; }; a=x g; f": ["$a"],
+      "a=x \"$b\"; echo $a; b=1": ["$a"],
+      "echo $output": ["$output"],
+    } {
+    assert_eq(variables("SH017", source), expected, msg=source)
+  }
+  for
+    source in [
+      "a=1; echo $a", "echo $HOME $1 $? $@", "echo ${a:-1}", "echo ${a+x}", "[ -n \"${a-}\" ] && echo $a",
+      ": ${a:=1}; echo $a", "read -r a; echo $a", "while getopts x a; do echo $a; done",
+      "for a in 1; do echo $a; done", "for ((a = 0; a < 1; a++)); do echo $a; done",
+      "mapfile -t a <x; echo ${a[0]}", "run | readarray a; echo $a", "printf -v a x; echo $a",
+      "exec {a}>x; echo $a", "a+=1; echo $a", "a[0]=1; echo $a", "((a[0] = 1)); echo $a",
+      "let a=1; echo $a", "wait -p a; echo $a", "echo $http_proxy", "eval a=1; echo $a",
+      "awk '{ print $a }'; run", "map[key]=1; echo ${map[key]}", "echo $((16#ff + 0xff))",
+      "read -r \"$1\"; echo $a", "export \"$1=x\"; echo $a", ". ./unknown.sh; echo $a",
+      "f() { local a=1; g; }; g() { echo $a; }; f", "f() { a=1; }; f; echo $a", "local a; echo $a",
+      "cat <<'E'\n$a\nE\nrun", "cat <<$a\n$a\nrun", "f() { echo $a; }", "unset a; run",
+      "f() { echo $a; }; g() { f; }; a=x g", "f() { echo $a; }; a=x run f", "f() { echo $a; }; a=x \"$1\"",
+      "f() { echo $a; }; a=x . ./lib.sh", "declare -p a; run", "f() { echo $a; }; a=x f",
+      "f() { echo $a; }; g() { a=x f; }; g",
+    ] {
+    assert_eq(variables("SH017", source), [], msg=source)
+  }
+  // 特殊組み込みコマンドの前の代入は、POSIX では後に残る。
+  assert_eq(variables("SH017", "a=x export b; echo $a", dialect=Posix), [])
+  assert_eq(variables("SH017", "a=x true; echo $a", dialect=Posix), ["$a"])
+}
+
+///|
+test "SH018 lost-assignment" {
+  for
+    source, expected in {
+      "a=0; run | while read -r x; do a=$((a + 1)); done; echo $a": ["a"],
+      "run | read -r a; echo $a": ["a"],
+      "run | while read -r x; do ((a++)); done; echo $a": ["a"],
+      "f() { run | read -r a; echo $a; }": ["a"],
+      "{ run | read -r a; echo $a; } | cat": ["a"],
+      "shopt -s lastpipe; shopt -u lastpipe; run | read -r a; echo $a": ["a"],
+      "run | read -r a; echo $a; shopt -s lastpipe; run | read -r b; echo $b": [
+        "a",
+      ],
+      "(shopt -s lastpipe); run | read -r a; echo $a": ["a"],
+      "f() { shopt -s lastpipe; }; run | read -r a; echo $a": ["a"],
+      "f() { shopt -s lastpipe; }; run | read -r a; echo $a; f": ["a"],
+      "f() { shopt -s lastpipe; }; (f); run | read -r a; echo $a": ["a"],
+      "f() (shopt -s lastpipe); f; run | read -r a; echo $a": ["a"],
+      "shopt -s lastpipe; a=1 | cat; echo $a": ["a"],
+      "shopt -s lastpipe; a=1 | b=1 | cat; echo $a $b": ["a", "b"],
+      "shopt -s lastpipe; run | { a=1 | cat; echo $a; }": ["a"],
+      "shopt -s lastpipe; a=1 | echo $a; echo $a": ["a"],
+      // 他のサブシェルの中の代入では、上書きされない。
+      "run | a=1; (a=2); echo $a": ["a"],
+      "run | a=1; (a=2; echo $a); echo $a": ["a"],
+      "run | a=1; b=$(a=2); echo $a": ["a"],
+      "run | a=1; run <(a=2); echo $a": ["a"],
+      "{ run | a=1; (a=2); echo $a; } | cat": ["a"],
+      "run | a=1; a=2 & echo $a": ["a"],
+      "run | a=1; b && a=2 \\\n& echo $a": ["a"],
+      "run | a=1; { a=2; echo $a; } & echo $a": ["a"],
+      "run | a=1; coproc { a=2; }; echo $a": ["a"],
+      "run | a=1 & echo $a": ["a"],
+      "shopt -s lastpipe & run | read -r a; echo $a": ["a"],
+      "(run | a=1; (a=2); echo $a)": ["a"],
+    } {
+    assert_eq(variables("SH018", source), expected, msg=source)
+  }
+  for option in ["-u lastpipe", "lastpipe", "-s extglob"] {
+    let source = "shopt \{option}; run | read -r a; echo $a"
+    assert_eq(variables("SH018", source), ["a"], msg=source)
+  }
+  for
+    source in [
+      "run | while read -r a; do echo $a; done", "run | { read -r a; echo $a; }",
+      "run | a=1; (a=2; echo $a)", "(run | a=1; a=2; echo $a)", "run | a=1; b & a=2; echo $a",
+      "run | a=1; { a=2; echo $a; } &", "{ run | a=1; a=2; echo $a; } &", "run | a=1; (a=2); a=3; echo $a",
+      "run | read -r a; a=1; echo $a", "a=1; echo $a", "while read -r a; do :; done < <(run); echo $a",
+      "shopt -s lastpipe; run | read -r a; echo $a", "shopt -s lastpipe; (shopt -u lastpipe); run | read -r a; echo $a",
+      "f() { run | read -r a; echo $a; }; shopt -s lastpipe; f", "f() { shopt -s lastpipe; }; f; run | read -r a; echo $a",
+      "f() { g; }; g() { shopt -s lastpipe; }; f; run | read -r a; echo $a", "shopt -s lastpipe; a=1 | read -r a; echo $a",
+      "run | read -r a; for a in 1; do echo $a; done", "run | f; f() { a=1; }; echo $a",
+      "! a=1; echo $a", "a=1; run | while read -r a; do :; done; echo $a", "a=1 run | b; echo $a",
+    ] {
+    assert_eq(variables("SH018", source), [], msg=source)
+  }
+}
+
+///|
+test "variables in sourced files" {
+  let main = "#!/bin/bash\n. \"$(dirname \"$0\")/../lib/a.sh\"\nunused=1\nused=1\necho $a $b $c\n"
+  let sources : Map[String, String?] = {
+    "lib/a.sh": Some("a=1; source ./b.sh\nf() { echo $used; }"),
+    "lib/b.sh": Some("b=1; source a.sh"),
+  }
+  assert_eq(variables("SH016", main, sources~), ["unused"])
+  assert_eq(variables("SH017", main, sources~), ["$c"])
+  for
+    lines, expected in {
+      ". ./x.sh": ["bin/x.sh"],
+      ". lib/x.sh; . \"$dir\"/y.sh; . \"${BASH_SOURCE%/*}/../../../z.sh\"": [
+        "bin/lib/x.sh", "bin/y.sh", "../../z.sh",
+      ],
+      "# shellcheck source=../x.sh\n. \"$x\"": ["x.sh"],
+      "# shellcheck source=/dev/null\n. ./x.sh": [],
+      ". /etc/x; . \"$x\"; . <(run); . ~/x; . \"a$x\"; . \"$x.sh\"": [],
+      ". ./main.sh": [],
+    } {
+    let source = "\{lines}\necho $a"
+    let missing = run(source, _ => true, filename="bin/main.sh").missing_sources
+    assert_eq(missing, expected, msg=lines)
+  }
+  for
+    filename, expected in {
+      "//server/share/main.sh": ["//server/share/lib.sh"],
+      "/share/main.sh": ["/share/lib.sh"],
+    } {
+    let source = ". ./lib.sh; . ./main.sh; echo $a"
+    let missing = run(source, _ => true, filename~).missing_sources
+    assert_eq(missing, expected, msg=filename)
+  }
+  // SH018 と SH022 の結果も、読み込むファイルによって変わる。
+  for
+    code, source in {
+      "SH018": ". ./x.sh; run | read -r a; echo $a",
+      "SH022": ". ./x.sh; a = 1; echo $a",
+    } {
+    // 他の理由で変数の有無を断定できない場合を含む。
+    for source in [source, "eval b; \{source}"] {
+      let lint = sources => {
+        run(
+          source,
+          enabled => enabled == code,
+          filename="bin/main.sh",
+          sources~,
+        )
+      }
+      let report = lint(Map([]))
+      assert_eq(report.diagnostics.length(), 0, msg=source)
+      assert_eq(report.missing_sources, ["bin/x.sh"], msg=source)
+      for content, expected in { "shopt -s lastpipe; a() { :; }": 0, "b=1": 1 } {
+        let report = lint(Map([("bin/x.sh", Some(content))]))
+        assert_eq(report.diagnostics.length(), expected, msg=source)
+        assert_eq(report.missing_sources, [], msg=source)
+      }
+    }
+  }
+  // `lastpipe` を無効にするかもしれないファイルも要求する。
+  let source = "shopt -s lastpipe; . ./x.sh; run | read -r a; echo $a"
+  let report = run(source, code => code == "SH018", filename="bin/main.sh")
+  assert_eq(report.diagnostics.length(), 0)
+  assert_eq(report.missing_sources, ["bin/x.sh"])
+  for
+    content, expected in {
+      "shopt -u lastpipe": ["a"],
+      "f() { shopt -u lastpipe; }": [],
+      "b=1": [],
+    } {
+    let sources : Map[String, String?] = { "bin/x.sh": Some(content) }
+    assert_eq(variables("SH018", source, sources~), expected, msg=content)
+  }
+  // 読み込むファイルでの代入は、`source` の位置で行われる。
+  for
+    content, cases in {
+      "a=2": {
+        "run | read -r a; . ./x.sh; echo $a": [],
+        "run | read -r a; echo $a; . ./x.sh": ["a"],
+        "run | read -r a; . ./x.sh | cat; echo $a": ["a"],
+        "{ run | read -r a; . ./x.sh; echo $a; } | cat": [],
+        ". ./x.sh; run | a=1; echo $a": ["a"],
+        ". ./x.sh; run | a=1; . ./x.sh; echo $a": [],
+        ". ./x.sh; run | a=1; (. ./x.sh); echo $a": ["a"],
+        "run | a=1; . ./x.sh & echo $a": ["a"],
+        "f() { . ./x.sh; }; run | read -r a; echo $a": ["a"],
+      },
+      ". ./y.sh": { "run | read -r a; . ./x.sh; echo $a": [] },
+      "(. ./y.sh); . ./y.sh; . ./x.sh": {
+        ". ./x.sh; run | a=1; . ./x.sh; echo $a": [],
+      },
+      "(a=2)": { "run | a=1; . ./x.sh; echo $a": ["a"] },
+      "run | a=2": { "run | read -r a; . ./x.sh; echo $a": ["a"] },
+      "f() { a=2; }": { "run | read -r a; . ./x.sh; echo $a": ["a"] },
+      "run | read -r a; echo $a": { ". ./x.sh": [] },
+    } {
+    let sources : Map[String, String?] = {
+      "bin/x.sh": Some(content),
+      "bin/y.sh": Some("a=2"),
+    }
+    for source, expected in cases {
+      let message = "\{content} / \{source}"
+      assert_eq(variables("SH018", source, sources~), expected, msg=message)
+    }
+  }
+  // 読み込む関数ごとに、ローカル変数が作られる。
+  let sources : Map[String, String?] = {
+    "bin/x.sh": Some("local a=1; . ./y.sh; h() { . ./x.sh; }"),
+    "bin/y.sh": Some("local b=1; . ./x.sh"),
+  }
+  let load = ". ./x.sh; echo $a $b"
+  assert_eq(
+    variables("SH017", "f() { \{load}; }; g() { \{load}; }; f; g", sources~),
+    [],
+  )
+  assert_eq(
+    variables("SH017", "f() { \{load}; }; g() { echo $a; }; f; g", sources~),
+    ["$a"],
+  )
+  // 存在しないか、構文エラーのあるファイルに何があるかは判断できない。
+  for content in [None, Some("if")] {
+    let sources = Map([("bin/x.sh", content)])
+    assert_eq(variables("SH017", ". ./x.sh\necho $a", sources~), [])
+  }
+}
+
+///|
+test "SH019 local-outside-function" {
+  assert_eq(check("SH019", "local a=1"), ["local a=1"])
+  assert_eq(check("SH019", "if a; then local b; fi"), ["local b"])
+  assert_eq(check("SH019", "f() { local a; if b; then local c; fi; }"), [])
+}
+
+///|
+test "SH020 unreachable-command" {
+  for
+    source, expected in {
+      "exit 1; a; b": ["a"],
+      "f() { return; a; }": ["a"],
+      "if a; then exit; b; fi": ["b"],
+      "exit; f() { a; }": ["f() { a; }"],
+      "exit -- 1; a": ["a"],
+    } {
+    assert_eq(check("SH020", source), expected)
+  }
+  for
+    source in [
+      "a || exit 1; b", "if a; then exit; fi; b", "return; a", "(exit 1); a", "exit & a",
+      "case a in b) exit ;; c) d ;; esac", "a; exit", "exit 1 2\na", "exit -- 1 2\na",
+      "f() { return 1 2; a; }",
+    ] {
+    assert_eq(check("SH020", source), [], msg=source)
+  }
+}
+
+///|
+test "SH021 dollar-assignment" {
+  assert_eq(check("SH021", "$a=1"), ["$a ?> a=1"])
+  assert_eq(check("SH021", "$a=\"$b\""), ["$a ?> a=\"$b\""])
+  for
+    source in ["a=1", "$a", "$a b=1", "echo $a=1", "$1=2", "\"$a\"=1", "$a==1"] {
+    assert_eq(check("SH021", source), [], msg=source)
+  }
+}
+
+///|
+test "SH022 spaced-assignment" {
+  assert_eq(check("SH022", "a = 1; echo $a"), ["a ="])
+  assert_eq(check("SH022", "a =1; echo ${a:-}"), ["a =1"])
+  for
+    source in [
+      "a=1; echo $a", "[ a = b ]", "test = b", "a == b; echo $a", "a b = c; echo $a",
+      "./a = b; echo $a", "[[ a = b ]]; echo $a", "count = 1 file; echo $count",
+      "grep = input.txt", "a() { :; }; a = 1; echo $a",
+    ] {
+    assert_eq(check("SH022", source), [], msg=source)
+  }
+}
+
+///|
+test "Bats tests" {
+  let source = "@test \"a b\" {\n  local x=1\n  cd /tmp\n  run f\n  echo $status $y\n}\nf() { :; }"
+  assert_eq(check("SH019", source, dialect=Bats), [])
+  assert_eq(check("SH005", source, dialect=Bats), [])
+  assert_eq(variables("SH016", source, dialect=Bats), ["x"])
+  assert_eq(variables("SH017", source, dialect=Bats), ["$y"])
+  let sources : Map[String, String?] = { "bin/helper.bash": Some("y=1") }
+  assert_eq(
+    variables("SH017", "load helper\n\{source}", dialect=Bats, sources~),
+    [],
+  )
+}
+
+///|
+test "Zsh" {
+  // 変数の値は分割されない。コマンド置換の結果は分割される。
+  for code in ["SH001", "SH003", "SH018", "SH019"] {
+    let source = "a $b $@ ${c[@]}; local d; e | read -r d; echo $d"
+    assert_eq(check(code, source, dialect=Zsh), [])
+  }
+  for
+    code, cases in {
+      "SH002": {
+        "a $(b)": ["$(b) ?> a \"$(b)\""],
+        "a=($(b))": [],
+        "a=($(b)c)": ["$(b) ?> a=(\"$(b)\"c)"],
+        "a=(b $(c))": ["$(c) ?> a=(b \"$(c)\")"],
+        "compadd -- $(a)": [],
+        "compadd a$(b)": ["$(b) ?> compadd a\"$(b)\""],
+      },
+      "SH005": {
+        "cd a\nb": ["cd a ?> cd a || return\nb"],
+        "#!/bin/zsh\ncd a\nb": ["cd a ?> #!/bin/zsh\ncd a || exit\nb"],
+        "if [[ a ]] {\ncd b\nc\n}": [
+          "cd b ?> if [[ a ]] {\ncd b || return\nc\n}",
+        ],
+        "if (cd a) b; c": [],
+        "while { cd a } { b }": [],
+        "setopt err_exit\ncd a\nb": [],
+        "set -e\na=$(cd b; c)": [],
+        "cd -q /\na": [],
+      },
+      "SH006": {
+        "read a": ["read ?> read -r a"],
+        "read -A a": ["read ?> read -r -A a"],
+        "read -q": [],
+        "read -k1 a": [],
+        "read -rs \"a?b\"": [],
+      },
+      "SH009": {
+        "[ a == b ]": ["== => [ a = b ]"],
+        "[[ a == b ]]": [],
+        "[ a \"==\" b ]": [],
+      },
+      "SH012": { "integer a=$(b)": ["a=$(b)"], "local a=$b": [] },
+      "SH013": { "rm -rf $a/*": ["$a/* ?> rm -rf ${a:?}/*"] },
+      "SH020": { "() { return\na }": ["a"] },
+      "SH021": { "$a=1": ["$a ?> a=1"] },
+      "SH022": { "a = 1; echo $a": ["a ="], "a =b; echo $a": [] },
+    } {
+    for source, expected in cases {
+      assert_eq(check(code, source, dialect=Zsh), expected, msg=source)
+    }
+  }
+}
+
+///|
+test "Zsh variables" {
+  let unused = source => variables("SH016", source, dialect=Zsh)
+  let undefined = source => variables("SH017", source, dialect=Zsh)
+  let body = source => "#!/bin/zsh\nf() { \{source} }\nf"
+  for
+    source, expected in {
+      "local a=1 b": ["a", "b"],
+      "local a=1; echo $#a": [],
+      "local a=1; (( $+a ))": [],
+      "local a=1; echo ${(f)a[1]}": [],
+      "local a=1; () { echo $a }": [],
+      "local a=1; echo ${(P)b}": [],
+      "local a; zstyle -s x y a": [],
+      "local -a words reply; integer n=1": ["n"],
+      "for a b in 1 2; { :; }": [],
+      "1=a": [],
+    } {
+    assert_eq(unused(body(source)), expected, msg=source)
+  }
+  for
+    source, expected in {
+      "echo $a": ["$a"],
+      "echo $+a ${+b} $path $commands[x]": [],
+      "echo $((ceil(1.5)))": [],
+      "read \"a?b\"; read -A c; echo $a $c": [],
+      "zparseopts -D a=b; echo $b": [],
+      "for a b (1 2) echo $a $b": [],
+    } {
+    assert_eq(undefined(body(source)), expected, msg=source)
+  }
+  // shebang がなければ、他のシェルから読み込まれるファイルとみなす。
+  assert_eq(undefined("echo $a"), [])
+  assert_eq(unused("a=1; f() { local b }"), ["b"])
+}
+
+///|
+test "startup files are sourced by the shell" {
+  let codes = (source : String, filename) => {
+    let dialect = if source.has_prefix("#!/bin/zsh") {
+      @syntax.Zsh
+    } else {
+      Bash
+    }
+    run(source, _ => true, dialect~, filename~).diagnostics.map(diagnostic => {
+      diagnostic.code
+    })
+  }
+  assert_eq(codes("echo \"$a\"", ".bashrc"), [])
+  assert_eq(codes("echo \"$a\"", "bashrc"), ["SH017"])
+  let source = "#!/bin/zsh\necho \"$a\""
+  assert_eq(codes(source, "a.zsh"), ["SH017"])
+  assert_eq(codes(source, "a.plugin.zsh"), [])
+  assert_eq(codes(source, "a.zsh-theme"), [])
+  let { diagnostics, .. } = run("cd a\nb", _ => true, filename="/a/.bashrc")
+  assert_eq(diagnostics[0].fixes[0].title, "Add `|| return`")
 }

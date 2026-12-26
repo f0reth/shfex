@@ -39,33 +39,29 @@ pub fn stringify(source : String) -> String {
 }
 
 ///|
-fn dialect(posix : Bool) -> @syntax.Dialect {
-  if posix {
-    Posix
-  } else {
-    Bash
-  }
+fn dialect(name : String) -> @syntax.Dialect {
+  @syntax.Dialect::from_name(name).unwrap()
 }
 
 ///|
 /// 構文解析。戻り値は構文エラーの数。
 #export_name("parse")
-pub fn parse(source : String, posix : Bool) -> Int32 {
-  @parser.parse(source, dialect(posix)).errors.length()
+pub fn parse(source : String, dialect_name : String) -> Int32 {
+  @parser.parse(source, dialect(dialect_name)).errors.length()
 }
 
 ///|
 /// 構文解析し、CST からソースを復元する。
 #export_name("restore")
-pub fn restore(source : String, posix : Bool) -> String {
-  @parser.parse(source, dialect(posix)).root.restore(source)
+pub fn restore(source : String, dialect_name : String) -> String {
+  @parser.parse(source, dialect(dialect_name)).root.restore(source)
 }
 
 ///|
 /// シェルとの比較に使う判定。`ok`、`extension <構文>`、`error <開始位置> <内容>` のいずれか。
 #export_name("verdict")
-pub fn verdict(source : String, posix : Bool) -> String {
-  let parsed = @parser.parse(source, dialect(posix))
+pub fn verdict(source : String, dialect_name : String) -> String {
+  let parsed = @parser.parse(source, dialect(dialect_name))
   match (parsed.errors, parsed.extensions) {
     ([error, ..], _) => "error \{error.start} \{error.message}"
     (_, [extension, ..]) => "extension \{extension.construct}"
@@ -76,11 +72,11 @@ pub fn verdict(source : String, posix : Bool) -> String {
 ///|
 /// すべての位置と字句モードでのトークン。`proofs` のモデルとの比較に使う。
 #export_name("tokens")
-pub fn tokens(source : String, posix : Bool) -> String {
+pub fn tokens(source : String, dialect_name : String) -> String {
   let lexer : @lexer.Lexer = {
     text: source,
     limit: source.length(),
-    dialect: dialect(posix),
+    dialect: dialect(dialect_name),
   }
   let modes : Array[@lexer.Mode] = [
     Command,
@@ -129,8 +125,7 @@ fn code_units(text : StringView) -> String {
 pub fn detect(source : String) -> String {
   let detected = match @dialect.detect(source) {
     None => "none"
-    Some(Supported(Posix)) => "posix"
-    Some(Supported(Bash)) => "bash"
+    Some(Supported(dialect)) => dialect.name()
     Some(Unsupported(start, end)) => "\{start}:\{end}"
   }
   let output = [detected]

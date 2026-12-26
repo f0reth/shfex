@@ -11,6 +11,9 @@ priv enum Keyword {
   While
   Until
   For
+  Foreach
+  Repeat
+  End
   Select
   Do
   Done
@@ -19,6 +22,7 @@ priv enum Keyword {
   In
   Function
   Coproc
+  Test
   Time
   Bang
   LBrace
@@ -64,15 +68,30 @@ const CASE_END : Int32 = 0x200
 const RESERVED : Int32 = 0x400
 
 ///|
+/// Zsh の `foreach` を閉じる `end`。
+const END : Int32 = 0x800
+
+///|
+/// Zsh の `if [[ a ]] { ... }` のように、区切りのない次のコマンドの前でも終わる。
+const ADJACENT : Int32 = 0x1000
+
+///|
 /// 現在のトークンが、引用や展開を含まない 1 つの単語ならその内容。
 fn Parser::literal_word(self : Parser, mode : @lexer.Mode) -> StringView? {
   let token = self.peek(mode)
   guard token.kind is Literal else { return None }
+  if self.is_zsh() && mode is Command && self.char(token.start) == '{' {
+    return Some("{")
+  }
   let next = self.after_continuations(
     self.lexer.next(token.end, WordPart),
     WordPart,
   )
-  if is_word_part(next.kind) {
+  // `fi}` の `}` は、単語の続きではない。
+  let is_closed = self.is_zsh() &&
+    mode is (Command | Conditional) &&
+    self.lexer.at_closing_brace(token.end)
+  if is_word_part(next.kind) && !is_closed {
     None
   } else {
     Some(self.lexer.text[token.start:token.end])
@@ -99,6 +118,10 @@ fn Parser::keyword(self : Parser, mode : @lexer.Mode) -> Keyword? {
     "in" => Some(In)
     "function" => Some(Function)
     "coproc" => Some(Coproc)
+    "foreach" if self.is_zsh() => Some(Foreach)
+    "repeat" if self.is_zsh() => Some(Repeat)
+    "end" if self.is_zsh() => Some(End)
+    "@test" if self.lexer.dialect is Bats => Some(Test)
     "!" => Some(Bang)
     "{" => Some(LBrace)
     "}" => Some(RBrace)
@@ -115,6 +138,7 @@ fn Parser::keyword(self : Parser, mode : @lexer.Mode) -> Keyword? {
 fn Parser::closer(self : Parser) -> Int32 {
   match self.peek(Command).kind {
     RParen => RPAREN
+    RBrace => RBRACE
     SemiSemi | SemiAnd | SemiSemiAnd => CASE_END
     Literal =>
       match self.keyword(Command) {
@@ -126,6 +150,7 @@ fn Parser::closer(self : Parser) -> Int32 {
         Some(Done) => DONE
         Some(Esac) => ESAC
         Some(RBrace) => RBRACE
+        Some(End) => END
         Some(In | DoubleRBracket) => RESERVED
         _ => 0
       }
@@ -174,14 +199,18 @@ fn Parser::list(self : Parser, stop : Int32) -> Bool {
     } else if token.kind is Newline {
       self.newline()
       open = false
-    } else if token.kind is (Semi | And) && (open || skipped) {
+    } else if token.kind is (Semi | And) &&
+      (open || skipped || (token.kind is Semi && self.is_zsh())) {
       self.separator(token)
       open = false
     } else {
       if open {
+        if (stop & ADJACENT) != 0 {
+          break
+        }
         self.unexpected()
       }
-      open = closer == 0 && self.and_or(stop)
+      open = closer == 0 && self.and_or(stop & ADJACENT.lnot())
       if open {
         found = true
       } else {
@@ -217,9 +246,9 @@ fn Parser::separator(self : Parser, token : @syntax.Token) -> Unit {
 }
 
 ///|
-/// 1 つ以上のコマンドが必要なリスト。ソースの終端では、続く閉じるトークンの欠落だけを報告する。
+/// 1 つ以上のコマンドが必要なリスト。Zsh では空でもよい。ソースの終端では、続く閉じるトークンの欠落だけを報告する。
 fn Parser::block(self : Parser, stop : Int32) -> Unit {
-  if !self.list(stop) && !(self.peek(Command).kind is Eof) {
+  if !self.list(stop) && !(self.peek(Command).kind is Eof) && !self.is_zsh() {
     self.expected("a command")
   }
 }
@@ -306,6 +335,18 @@ fn Parser::pipeline(self : Parser, stop : Int32) -> Bool {
 fn Parser::command(self : Parser, stop : Int32) -> Bool {
   guard self.enter() else { return true }
   let checkpoint = self.checkpoint()
+  if self.is_zsh() && self.at_empty_parens() {
+    // `() { ... }`
+    self.zsh_function(checkpoint, stop)
+    self.leave()
+    return true
+  }
+  // `<file while read x; do ...` のように、Zsh では複合コマンドの前にも置ける。
+  let mut has_redirect = false
+  while self.is_zsh() && self.redirect() {
+    has_redirect = true
+    self.skip_blanks()
+  }
   let found = match self.compound(stop) {
     Some(kind) => {
       self.skip_blanks()
@@ -318,15 +359,24 @@ fn Parser::command(self : Parser, stop : Int32) -> Bool {
     None =>
       match self.keyword(Command) {
         Some(Function) => {
-          self.function_keyword(stop)
+          if self.is_zsh() {
+            self.zsh_function_keyword(stop)
+          } else {
+            self.function_keyword(stop)
+          }
           true
         }
-        Some(Coproc) => {
+        // Zsh でも、リダイレクトの後には置けない。
+        Some(Coproc) if !has_redirect => {
           self.coproc(stop)
           true
         }
+        Some(Test) => {
+          self.bats_test(stop)
+          true
+        }
         // `|` の後の `time` は通常の単語。
-        Some(Time) | None => self.simple_command(stop)
+        Some(Time) | None => self.simple_command(stop, checkpoint, has_redirect)
         Some(_) => false
       }
   }
@@ -348,7 +398,11 @@ fn Parser::compound(self : Parser, stop : Int32) -> @syntax.NodeKind? {
   }
   let kind : @syntax.NodeKind = match self.keyword(Command) {
     Some(If) => {
-      self.if_clause(stop)
+      if self.is_zsh() {
+        self.zsh_if_clause(stop)
+      } else {
+        self.if_clause(stop)
+      }
       IfClause
     }
     Some(While) => {
@@ -360,6 +414,14 @@ fn Parser::compound(self : Parser, stop : Int32) -> @syntax.NodeKind? {
       UntilClause
     }
     Some(For) => self.for_clause(stop)
+    Some(Foreach) => {
+      self.zsh_for_words(stop, self.bump_keyword(), is_foreach=true)
+      ForClause
+    }
+    Some(Repeat) => {
+      self.repeat_clause(stop)
+      RepeatClause
+    }
     Some(Select) => {
       self.for_words(stop, self.bump_keyword())
       self.extension("`select`", start)
@@ -370,8 +432,13 @@ fn Parser::compound(self : Parser, stop : Int32) -> @syntax.NodeKind? {
       CaseClause
     }
     Some(LBrace) => {
+      let checkpoint = self.checkpoint()
       self.brace_group(stop)
-      BraceGroup
+      if self.is_zsh() && self.always(checkpoint, stop) {
+        AlwaysClause
+      } else {
+        BraceGroup
+      }
     }
     Some(DoubleLBracket) => {
       self.conditional()
@@ -434,8 +501,13 @@ fn Parser::if_clause(self : Parser, stop : Int32) -> Unit {
 ///|
 fn Parser::loop_clause(self : Parser, stop : Int32) -> Unit {
   let opener = self.bump_keyword()
-  self.block(stop | DO | DONE)
-  self.do_group(stop, opener)
+  if self.is_zsh() {
+    self.condition(stop | DO | DONE)
+    self.zsh_body(stop, "`do`", opener)
+  } else {
+    self.block(stop | DO | DONE)
+    self.do_group(stop, opener)
+  }
 }
 
 ///|
@@ -459,7 +531,9 @@ fn Parser::for_body(
   stop : Int32,
   opener : @syntax.Token,
 ) -> Unit {
-  if self.keyword(Command) is Some(LBrace) {
+  if self.is_zsh() {
+    self.zsh_body(stop, "`do`", opener)
+  } else if self.keyword(Command) is Some(LBrace) {
     let checkpoint = self.checkpoint()
     let start = self.at(self.offset)
     self.brace_group(stop)
@@ -535,6 +609,10 @@ fn Parser::for_words(
   stop : Int32,
   opener : @syntax.Token,
 ) -> Unit {
+  if self.is_zsh() {
+    self.zsh_for_words(stop, opener, is_foreach=false)
+    return
+  }
   self.skip_blanks()
   let start = self.at(self.offset)
   // `for in in in` のように、変数名には予約語も使える。
@@ -585,28 +663,34 @@ fn Parser::case_clause(self : Parser, stop : Int32) -> Unit {
     self.expected("a word")
   }
   self.skip_newlines()
-  if self.keyword(Command) is Some(In) {
-    ignore(self.bump_keyword())
-  } else {
-    self.unclosed("`in`", opener)
+  let mut end = ESAC
+  let mut end_name = "`esac`"
+  match self.keyword(Command) {
+    Some(In) => ignore(self.bump_keyword())
+    Some(LBrace) if self.is_zsh() => {
+      ignore(self.bump_keyword())
+      end = RBRACE
+      end_name = "`}`"
+    }
+    _ => self.unclosed("`in`", opener)
   }
   self.skip_newlines()
-  while !self.at_case_end(stop) {
-    if !self.case_item(stop | ESAC | CASE_END) {
+  while !self.at_case_end(stop, end) {
+    if !self.case_item(stop | CASE_END, end) {
       self.unexpected()
       self.bump_error(Command)
     }
     self.skip_newlines()
   }
-  self.close(ESAC, "`esac`", opener)
+  self.close(end, end_name, opener)
 }
 
 ///|
-/// `esac` か、外側の構文を閉じるトークン。`fi)` のように、`esac` 以外の予約語はパターンにもなる。
-fn Parser::at_case_end(self : Parser, stop : Int32) -> Bool {
+/// `end` か、外側の構文を閉じるトークン。`fi)` のように、`esac` 以外の予約語はパターンにもなる。
+fn Parser::at_case_end(self : Parser, stop : Int32, end : Int32) -> Bool {
   let token = self.peek(Command)
   let closer = self.closer()
-  if token.kind is Eof || closer == ESAC {
+  if token.kind is Eof || closer == end {
     return true
   }
   guard (closer & stop) != 0 else { return false }
@@ -621,21 +705,37 @@ fn Parser::at_case_end(self : Parser, stop : Int32) -> Bool {
 }
 
 ///|
-/// 何も読まなければ false。
-fn Parser::case_item(self : Parser, stop : Int32) -> Bool {
+/// `end` は `case` を閉じるトークン。何も読まなければ false。
+fn Parser::case_item(self : Parser, stop : Int32, end : Int32) -> Bool {
   guard self.peek(Word).kind is LParen || is_word_part(self.peek(Word).kind) else {
     return false
   }
   let checkpoint = self.checkpoint()
-  if self.peek(Word).kind is LParen {
-    self.bump(self.peek(Word))
-    self.skip_blanks()
+  let is_parenthesized = self.char(self.offset) == '(' &&
+    !(self.is_zsh() && self.is_pattern_group())
+  if is_parenthesized {
+    self.push(LParen, self.offset + 1)
+    // `(#* | a)` の `#` はコメントではない。
+    if !(self.is_zsh() && self.char(self.offset) == '#') {
+      self.skip_blanks()
+    }
   }
   while true {
-    if !self.word(Word) {
+    let checkpoint = self.checkpoint()
+    let is_hash = self.is_zsh() && self.char(self.offset) == '#'
+    if !self.word(if is_hash { WordPart } else { Word }) {
       self.expected("a pattern")
     }
     self.skip_blanks()
+    if self.is_zsh() && is_parenthesized && self.word(Word) {
+      // `(not ok*)` のように、括弧の中では空白もパターンの一部になる。
+      self.skip_blanks()
+      while self.word(Word) {
+        self.skip_blanks()
+      }
+      ignore(self.wrap(checkpoint, ExtendedGlob))
+      ignore(self.wrap(checkpoint, Word))
+    }
     guard self.peek(Word).kind is Pipe else { break }
     self.bump(self.peek(Word))
     self.skip_blanks()
@@ -645,7 +745,7 @@ fn Parser::case_item(self : Parser, stop : Int32) -> Bool {
   } else {
     self.expected("`)`")
   }
-  ignore(self.list(stop))
+  ignore(self.list(stop | end))
   self.skip_blanks()
   if self.peek(Command).kind is (SemiSemi | SemiAnd | SemiSemiAnd as kind) {
     let start = self.at(self.offset)
@@ -653,8 +753,8 @@ fn Parser::case_item(self : Parser, stop : Int32) -> Bool {
     if kind is SemiSemiAnd {
       self.extension("`;;&`", start)
     }
-  } else if self.closer() != ESAC {
-    self.expected("`;;` or `esac`")
+  } else if self.closer() != end {
+    self.expected(if end == ESAC { "`;;` or `esac`" } else { "`;;` or `}`" })
   }
   ignore(self.wrap(checkpoint, CaseItem))
   true
@@ -682,6 +782,9 @@ fn Parser::function_body(self : Parser, stop : Int32) -> Unit {
 /// 現在位置の `(` の後が、空白を挟んで `)` なら true。
 fn Parser::at_empty_parens(self : Parser) -> Bool {
   guard self.peek(Command).kind is LParen else { return false }
+  if self.is_zsh() {
+    return self.char(self.offset + 1) == ')'
+  }
   let mut next = self.lexer.next(self.offset + 1, Command)
   while next.kind is (Blank | LineContinuation) {
     next = self.lexer.next(next.end, Command)
@@ -715,19 +818,81 @@ fn Parser::function_keyword(self : Parser, stop : Int32) -> Unit {
 }
 
 ///|
+/// `@test 名前 { ... }`。Bats は行ごとの正規表現で `@test` を変換するため、行内で最後の、空白に
+/// 続く `{` が本体の始まりになる。名前はその前までの文字列で、シェルの単語としては読まれない。
+fn Parser::bats_test(self : Parser, stop : Int32) -> Unit {
+  let checkpoint = self.checkpoint()
+  ignore(self.bump_keyword())
+  // `#` で始まる名前は、コメントではない。
+  if self.peek(Command) is { kind: Blank, end, .. } {
+    self.trivia.push(
+      Token({ kind: Blank, start: self.at(self.offset), end: self.at(end), }),
+    )
+    self.offset = end
+  }
+  let mut opener = None
+  let mut has_closer = false
+  let mut end = self.offset
+  while self.char(end) != -1 && self.lexer.newline_length(end) == 0 {
+    match self.char(end) {
+      '{' if end > self.offset && self.char(end - 1) is (' ' | '\t') => {
+        opener = Some(end)
+        has_closer = false
+      }
+      '}' => has_closer = true
+      _ => ()
+    }
+    end += 1
+  }
+  if opener is None && self.keyword(Command) is Some(LBrace) {
+    self.expected("a test name")
+    opener = Some(self.offset)
+  }
+  let mut name = opener.unwrap_or(end)
+  while name > self.offset && self.char(name - 1) is (' ' | '\t') {
+    name -= 1
+  }
+  if name > self.offset {
+    self.push(Name, name)
+    self.skip_blanks()
+  }
+  if opener is None {
+    self.expected("`{`")
+  } else {
+    // `{` の直後に空白がなくてもよい。
+    let body = self.checkpoint()
+    self.push(Keyword, self.offset + 1)
+    let opener = self.last_token()
+    if has_closer {
+      // 同じ行に `}` があれば、Bats が `:;` を補うため、空でもよい。
+      ignore(self.list(stop | RBRACE))
+    } else {
+      self.block(stop | RBRACE)
+    }
+    self.close(RBRACE, "`}`", opener)
+    self.skip_blanks()
+    while self.redirect() {
+      self.skip_blanks()
+    }
+    ignore(self.wrap(body, BraceGroup))
+  }
+  ignore(self.wrap(checkpoint, TestDefinition))
+}
+
+///|
 fn Parser::coproc(self : Parser, stop : Int32) -> Unit {
   let checkpoint = self.checkpoint()
   let start = self.at(self.offset)
   ignore(self.bump_keyword())
   self.skip_blanks()
-  if self.at_coproc_name() {
+  if !self.is_zsh() && self.at_coproc_name() {
     self.push(Name, self.peek(Command).end)
     self.skip_blanks()
   }
   let found = if self.at_compound() {
     self.command(stop)
   } else {
-    self.simple_command(stop)
+    self.simple_command(stop, self.checkpoint(), false)
   }
   if !found {
     self.expected("a command")
@@ -753,21 +918,32 @@ fn Parser::at_coproc_name(self : Parser) -> Bool {
 
 ///|
 /// 代入、単語、リダイレクトの並び、または `name()` 形式の関数定義。何も読まなければ false。
-fn Parser::simple_command(self : Parser, stop : Int32) -> Bool {
-  let checkpoint = self.checkpoint()
+fn Parser::simple_command(
+  self : Parser,
+  stop : Int32,
+  checkpoint : Int32,
+  has_redirect : Bool,
+) -> Bool {
   let start = self.at(self.offset)
   let mut words = 0
-  let mut empty = true
+  let mut empty = !has_redirect
   let mut declares = false
+  // 代入もリダイレクトもない。
+  let mut is_definable = !has_redirect
   while true {
     // 関数名になりうるのは最初の単語だけ。
     let mode : @lexer.Mode = if empty { Command } else { Word }
     if self.redirect() {
       empty = false
+      is_definable = false
       self.skip_blanks()
       continue
     }
-    guard is_word_part(self.peek(mode).kind) else { break }
+    // Zsh でも、コマンド名の前の `(` は glob のグループではない。
+    guard is_word_part(self.peek(mode).kind) &&
+      !(words == 0 && self.peek(Command).kind is LParen) else {
+      break
+    }
     if words == 0 {
       declares = self.literal_word(mode)
         is Some(
@@ -779,18 +955,26 @@ fn Parser::simple_command(self : Parser, stop : Int32) -> Bool {
           | "eval"
           | "let"
           | "alias",
-        )
+        ) ||
+        (self.is_zsh() && self.literal_word(mode) is Some("integer" | "float"))
     }
     let is_name = words == 0 && self.at_name()
     if (words == 0 || declares) && self.assignment() {
       empty = false
+      is_definable = false
       self.skip_blanks()
       continue
     }
     ignore(self.word(mode))
     words += 1
     self.skip_blanks()
-    if empty && self.at_empty_parens() {
+    if self.is_zsh() {
+      // `f g () { ... }` は、同じ内容の関数を 2 つ定義する。
+      if is_definable && self.at_empty_parens() {
+        self.zsh_function(checkpoint, stop)
+        return true
+      }
+    } else if empty && self.at_empty_parens() {
       self.empty_parens()
       self.function_body(stop)
       if !is_name {

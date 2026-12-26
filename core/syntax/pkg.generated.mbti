@@ -14,7 +14,12 @@ import {
 pub(all) enum Dialect {
   Posix
   Bash
+  Bats
+  Zsh
 }
+pub fn Dialect::from_name(String) -> Self?
+pub fn Dialect::is_extended(Self) -> Bool
+pub fn Dialect::name(Self) -> String
 
 #derive(@debug.Debug)
 pub(all) enum Element {
@@ -47,16 +52,19 @@ pub(all) enum NodeKind {
   SimpleCommand
   Subshell
   BraceGroup
+  AlwaysClause
   IfClause
   WhileClause
   UntilClause
   ForClause
   ArithmeticForClause
+  RepeatClause
   SelectClause
   DoGroup
   CaseClause
   CaseItem
   FunctionDefinition
+  TestDefinition
   Coproc
   ArithmeticCommand
   ConditionalCommand

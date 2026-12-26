@@ -22,7 +22,7 @@
       "additionalProperties": false,
       "properties": {
         "extendInclude": {
-          "description": "Files to process in addition to `*.sh`, `*.bash` and extensionless files with a shell shebang.",
+          "description": "Files to process in addition to `*.sh`, `*.bash`, `*.bats`, `*.zsh`, `*.zsh-theme`, startup files such as `.bashrc` and `.zshrc`, and extensionless files with a shell shebang.",
           "allOf": [{ "$ref": "#/definitions/globs" }]
         },
         "exclude": {
@@ -106,8 +106,8 @@
       "items": { "type": "string" }
     },
     "dialect": {
-      "description": "Shell dialect. `auto` uses the `# shellcheck shell=...` comment or the shebang, and falls back to Bash.",
-      "enum": ["auto", "posix", "bash"],
+      "description": "Shell dialect. `auto` uses Bats for `*.bats`, then the `# shellcheck shell=...` comment or the shebang, then the name of the file, such as `*.zsh` and `.zshrc`, and falls back to Bash.",
+      "enum": ["auto", "posix", "bash", "bats", "zsh"],
       "default": "auto"
     },
     "select": {
@@ -123,7 +123,8 @@
       "items": {
         "enum": [
           "SH001", "SH002", "SH003", "SH004", "SH005", "SH006", "SH007", "SH008",
-          "SH009", "SH010", "SH011", "SH012", "SH013", "SH014", "SH015"
+          "SH009", "SH010", "SH011", "SH012", "SH013", "SH014", "SH015", "SH016",
+          "SH017", "SH018", "SH019", "SH020", "SH021", "SH022"
         ]
       }
     },

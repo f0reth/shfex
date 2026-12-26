@@ -10,6 +10,8 @@ npm run --silent bench > benchmarks/results/<日付>-<名前>.md   # 約 2 分
 
 CLI の総実行時間は `npm run --silent bench:cli` で計測する（約 1〜2 分）。CLI の既定のバックエンドはこの結果で決める。
 
+変更前のビルドとの比較は `node benchmarks/compare.mjs <変更前の packages/shfex/dist のコピー>` で計測する（約 1 分）。同じビルド同士でも、js では 5% 程度の差が出る。先に同じビルド同士を比べ、誤差の大きさを確かめる。
+
 VS Code での Warm Execution は `npm run test:vscode -- <desktop|chromium> bench` で計測する（約 1 分）。
 
 他の処理と並行して実行しない。

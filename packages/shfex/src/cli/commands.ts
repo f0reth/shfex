@@ -1,9 +1,9 @@
 // `check` と `format`。結果を書き出し、終了コードを返す。
-import type { ConfigValues, Diagnostic, Engine, LintResult, ResolvedConfig } from "../types.js";
+import type { ConfigValues, Diagnostic, Engine, LintOptions, LintResult, ResolvedConfig } from "../types.js";
 import { ConfigLoader } from "./config.js";
 import { unifiedDiff } from "./diff.js";
 import { Discovery } from "./discover.js";
-import { absolute, decode, display, FileError, readText, writeText } from "./files.js";
+import { absolute, decode, display, FileError, readIfPossible, readText, writeText } from "./files.js";
 import { Report } from "./report.js";
 
 export interface CommonOptions {
@@ -23,8 +23,10 @@ export interface CheckOptions extends CommonOptions {
 export interface FormatOptions extends CommonOptions { check: boolean; diff: boolean }
 
 interface Input {
-  /** 表示に使うパス。Engine にも `filename` として渡す。 */
+  /** 表示に使うパス。標準入力なら、指定されたまま。 */
   path: string;
+  /** Engine に渡すパス。"/" で区切る。 */
+  filename: string;
   /** 未対応の方言をエラーにするか。探索で見つかったファイルなら対象外とする。 */
   isExplicit: boolean;
   config: ResolvedConfig;
@@ -75,7 +77,7 @@ async function run(
       if (config) {
         const source = await readStdin();
         if (!discovery.isExcluded(file, config)) {
-          statuses.push(handle({ path, isExplicit: true, config, source }) ?? 0);
+          statuses.push(handle({ path, filename: display(file), isExplicit: true, config, source }) ?? 0);
         } else if (isFilter) {
           // エディターなどは出力で内容を置き換えるため、入力をそのまま返す。
           print(source);
@@ -88,7 +90,7 @@ async function run(
     for (const { path: file, isExplicit, config } of discovery.run(options.paths)) {
       const path = display(file);
       try {
-        const status = handle({ path, isExplicit, config, source: readText(file) });
+        const status = handle({ path, filename: path, isExplicit, config, source: readText(file) });
         if (status !== undefined) statuses.push(status);
       } catch (error) {
         report.add(path, error);
@@ -106,19 +108,42 @@ function rejectDialect({ isExplicit }: Input, [diagnostic]: Diagnostic[]): undef
   if (isExplicit) throw new FileError("unsupported-dialect", diagnostic!.message);
 }
 
+/** `source` で読み込むファイルを、すべて読み込んでから検査する。`options.sources` に加える。 */
+function lintWithSources(
+  engine: Engine,
+  source: string,
+  options: LintOptions & Required<Pick<LintOptions, "sources">>,
+  read: (path: string) => string | null,
+): Omit<LintResult, "missingSources"> {
+  for (;;) {
+    const { missingSources, ...result } = engine.lint(source, options);
+    if (missingSources.length === 0) return result;
+    for (const path of missingSources) options.sources[path] = read(path);
+  }
+}
+
 export async function check(engine: Engine, options: CheckOptions): Promise<number> {
   const { fix, unsafeFixes, json } = options;
   const isFilter = fix && isStdin(options);
   const report = new Report();
-  const files: (LintResult & { path: string; appliedCount: number })[] = [];
+  // 共通のファイルは、多くのスクリプトから読み込まれる。
+  const texts = new Map<string, string | null>();
+  const readSource = (path: string) => {
+    let text = texts.get(path);
+    if (text === undefined) texts.set(path, (text = readIfPossible(path)));
+    return text;
+  };
+  const files: (Omit<LintResult, "missingSources"> & { path: string; appliedCount: number })[] = [];
 
   const exitCode = await run(engine, options, report, {
     operation: "lint",
     isFilter,
     handle(input) {
-      const { path, config, source } = input;
-      const lintOptions = { dialect: config.dialect, rules: config.rules, filename: path };
-      const result = engine.lint(source, lintOptions);
+      const { path, filename, config, source } = input;
+      // `__proto__` という名前のファイルも、通常のキーとして扱う。
+      const sources: Record<string, string | null> = Object.create(null);
+      const lintOptions = { dialect: config.dialect, rules: config.rules, filename, sources };
+      const result = lintWithSources(engine, source, lintOptions, readSource);
       if (result.dialect === null) return rejectDialect(input, result.diagnostics);
 
       let { diagnostics } = result;
@@ -131,7 +156,10 @@ export async function check(engine: Engine, options: CheckOptions): Promise<numb
           ({ output, appliedCount, remaining: diagnostics } = fixed);
         }
         if (isFilter) print(output);
-        else if (output !== source) writeText(path, output);
+        else if (output !== source) {
+          writeText(path, output);
+          texts.delete(path);
+        }
       }
 
       if (json) {
@@ -164,11 +192,11 @@ export async function format(engine: Engine, options: FormatOptions): Promise<nu
     operation: "format",
     isFilter,
     handle(input) {
-      const { path, config, source } = input;
+      const { path, filename, config, source } = input;
       const result = engine.format(source, {
         ...config.format,
         dialect: config.dialect,
-        filename: path,
+        filename,
       });
       if (!result.ok) {
         const { diagnostics } = result;

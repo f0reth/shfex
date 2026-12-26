@@ -156,7 +156,7 @@ fn Dumper::command(self : Dumper, command : Command) -> Unit {
     }
     For(clause) | Select(clause) as command => {
       self.write(if command is For(_) { "for" } else { "select" })
-      if clause.name() is Some(name) {
+      for name in clause.names() {
         self.write(" ")
         self.word(name)
       }
@@ -168,6 +168,22 @@ fn Dumper::command(self : Dumper, command : Command) -> Unit {
         }
       }
       self.list(clause.body())
+      clause.redirects()
+    }
+    Repeat(clause) => {
+      self.write("repeat")
+      if clause.count() is Some(count) {
+        self.write(" ")
+        self.word(count)
+      }
+      self.list(clause.body())
+      clause.redirects()
+    }
+    Always(clause) => {
+      self.write("always")
+      for body in clause.bodies() {
+        self.list(body)
+      }
       clause.redirects()
     }
     ArithmeticFor(clause) => {
@@ -204,9 +220,29 @@ fn Dumper::command(self : Dumper, command : Command) -> Unit {
     }
     Function(definition) => {
       self.write("function")
-      if definition.name() is Some(name) {
+      for name in definition.names() {
         self.write(" ")
         self.word(name)
+      }
+      if definition.body() is Some(body) {
+        self.write(" ")
+        self.command(body)
+      }
+      let arguments = definition.arguments()
+      if !arguments.is_empty() {
+        self.write(" args")
+        for argument in arguments {
+          self.write(" ")
+          self.word(argument)
+        }
+      }
+      definition.redirects()
+    }
+    Test(definition) => {
+      self.write("test")
+      if definition.name() is Some(name) {
+        self.write(" ")
+        self.token(name)
       }
       if definition.body() is Some(body) {
         self.write(" ")
@@ -420,6 +456,10 @@ fn Dumper::parameter(self : Dumper, expansion : ParameterExpansion) -> Unit {
   if expansion.name() is Some(token) {
     self.write(" ")
     self.token(token)
+  }
+  if expansion.nested() is Some(node) {
+    self.write(" ")
+    self.quote(self.source[node.start:node.end])
   }
   if expansion.subscript() is Some(node) {
     self.write(self.source[node.start:node.end])

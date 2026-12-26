@@ -62,7 +62,8 @@
       }
     },
     "languages": [
-      { "id": "jsonc", "filenames": ["shfex.json"] }
+      { "id": "jsonc", "filenames": ["shfex.json"] },
+      { "id": "shellscript", "extensions": [".bats"] }
     ],
     "jsonValidation": [
       { "fileMatch": ["shfex.json", "shfex.jsonc"], "url": "./dist/schema.json" }

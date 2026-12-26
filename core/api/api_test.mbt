@@ -5,26 +5,53 @@ test "lint resolves the dialect" {
       "": "bash",
       "#!/bin/sh\n": "posix",
       "#!/bin/sh\n# shellcheck shell=bash\n": "bash",
+      "#!/bin/zsh\n": "zsh",
     } {
     assert_eq(
       @api.lint(source, "{\"filename\":\"a.bash\"}"),
-      "{\"dialect\":\"\{dialect}\",\"syntaxValid\":true,\"diagnostics\":[]}",
+      "{\"dialect\":\"\{dialect}\",\"syntaxValid\":true,\"diagnostics\":[],\"missingSources\":[]}",
     )
   }
   // 明示指定は、ソースの記述より優先する。
   assert_eq(
     @api.lint("#!/bin/zsh\n", "{\"dialect\":\"posix\"}"),
-    "{\"dialect\":\"posix\",\"syntaxValid\":true,\"diagnostics\":[]}",
+    "{\"dialect\":\"posix\",\"syntaxValid\":true,\"diagnostics\":[],\"missingSources\":[]}",
   )
 }
 
 ///|
+test "the name of the file decides the dialect without a shebang" {
+  for
+    filename, dialect in {
+      "a": "bash",
+      "zshrc": "bash",
+      "a.zsh": "zsh",
+      "/a/b.zsh-theme": "zsh",
+      "C:/.zshrc": "zsh",
+      ".zprofile": "zsh",
+      ".bashrc": "bash",
+      "a.bats": "bats",
+    } {
+    let options = "{\"filename\":\"\{filename}\"}"
+    let result = @api.lint("", options)
+    assert_eq(
+      result,
+      "{\"dialect\":\"\{dialect}\",\"syntaxValid\":true,\"diagnostics\":[],\"missingSources\":[]}",
+    )
+    // `.bats` 以外は、shebang を優先する。
+    let result = @api.lint("#!/bin/sh\n", options)
+    let dialect = if dialect == "bats" { "bats" } else { "posix" }
+    assert_true(result.has_prefix("{\"dialect\":\"\{dialect}\""))
+  }
+}
+
+///|
 test "unsupported dialects are not parsed" {
-  let diagnostics = "[{\"code\":\"unsupported-dialect\",\"message\":\"unsupported shell dialect: `zsh`\",\"severity\":\"error\",\"range\":{\"start\":{\"line\":0,\"character\":7},\"end\":{\"line\":0,\"character\":10}},\"fixes\":[]}]"
-  let source = "#!/bin/zsh\nif `\n"
+  let diagnostics = "[{\"code\":\"unsupported-dialect\",\"message\":\"unsupported shell dialect: `ksh`\",\"severity\":\"error\",\"range\":{\"start\":{\"line\":0,\"character\":7},\"end\":{\"line\":0,\"character\":10}},\"fixes\":[]}]"
+  let source = "#!/bin/ksh\nif `\n"
   assert_eq(
     @api.lint(source, "{}"),
-    "{\"dialect\":null,\"syntaxValid\":false,\"diagnostics\":\{diagnostics}}",
+    "{\"dialect\":null,\"syntaxValid\":false,\"diagnostics\":\{diagnostics},\"missingSources\":[]}",
   )
   let failure = "{\"ok\":false,\"diagnostics\":\{diagnostics}}"
   assert_eq(@api.format(source, "{}"), failure)
@@ -116,6 +143,7 @@ test "syntax errors and lint results are sorted by position" {
           "fixes": [],
         },
       ],
+      "missingSources": [],
     },
   )
   json_inspect(@json.parse(@api.format("echo $a; fi", "{}")), content={
@@ -224,7 +252,7 @@ test "invalid input is reported as an error" {
   )
   assert_eq(
     @api.fix("", "{\"dialect\":\"fish\"}"),
-    "{\"error\":\"dialect must be \\\"auto\\\", \\\"posix\\\" or \\\"bash\\\": \\\"fish\\\"\"}",
+    "{\"error\":\"dialect must be \\\"auto\\\", \\\"posix\\\", \\\"bash\\\", \\\"bats\\\" or \\\"zsh\\\": \\\"fish\\\"\"}",
   )
 }
 
@@ -237,7 +265,7 @@ fn error(message : String) -> String {
 test "options are validated against the public types" {
   for
     options, message in {
-      "{\"dialect\":null}": "dialect must be \"auto\", \"posix\" or \"bash\": null",
+      "{\"dialect\":null}": "dialect must be \"auto\", \"posix\", \"bash\", \"bats\" or \"zsh\": null",
       "{\"filename\":42}": "filename must be a string",
       "{\"rules\":[]}": "rules must be an object",
       "{\"rules\":{\"select\":2}}": "rules.select must be an array of strings",

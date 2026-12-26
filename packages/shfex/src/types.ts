@@ -1,5 +1,5 @@
 export type Backend = "auto" | "js" | "wasm";
-export type ResolvedDialect = "posix" | "bash";
+export type ResolvedDialect = "posix" | "bash" | "bats" | "zsh";
 export type Dialect = "auto" | ResolvedDialect;
 export type LineEnding = "preserve" | "lf";
 export interface EngineOptions { backend?: Backend }
@@ -35,10 +35,16 @@ export interface RuleSelection {
 export interface SourceOptions {
   /** 明示指定。"auto"（既定）なら 17章の手順で判定する。 */
   dialect?: Dialect;
-  /** 方言判定で拡張子を参照するためのファイル名またはパス。読み込みは行わない。 */
+  /** 方言の判定と、`source` で読み込むファイルのパスの解決に使うファイル名またはパス。読み込みは行わない。 */
   filename?: string;
 }
-export interface LintOptions extends SourceOptions { rules?: RuleSelection }
+export interface LintOptions extends SourceOptions {
+  rules?: RuleSelection;
+  /**
+   * `source` で読み込むファイルの内容。キーは `LintResult.missingSources` のパスで、存在しなければ null。
+   */
+  sources?: Record<string, string | null>;
+}
 export interface FixOptions extends LintOptions {
   /** true なら unsafe な修正も適用。既定は false。 */
   unsafeFixes?: boolean;
@@ -59,6 +65,11 @@ export interface LintResult {
   syntaxValid: boolean;
   /** 構文エラーも含む。 */
   diagnostics: Diagnostic[];
+  /**
+   * `source` で読み込むファイルのうち、変数の診断（SH016 と SH017）を確定するのに必要で、`sources` にないもの。
+   * `filename` を基準とする "/" 区切りのパス。空でなければ、読み込んで `sources` に加え、再度呼び出す。
+   */
+  missingSources: string[];
 }
 export interface TransformFailure { ok: false; diagnostics: Diagnostic[] }
 export type FormatResult = { ok: true; output: string; changed: boolean } | TransformFailure;

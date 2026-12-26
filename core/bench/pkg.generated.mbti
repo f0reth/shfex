@@ -10,19 +10,19 @@ pub fn detect(String) -> String
 
 pub fn identity(String) -> String
 
-pub fn parse(String, Bool) -> Int32
+pub fn parse(String, String) -> Int32
 
 pub fn positions(String) -> String
 
-pub fn restore(String, Bool) -> String
+pub fn restore(String, String) -> String
 
 pub fn scan(String) -> Int32
 
 pub fn stringify(String) -> String
 
-pub fn tokens(String, Bool) -> String
+pub fn tokens(String, String) -> String
 
-pub fn verdict(String, Bool) -> String
+pub fn verdict(String, String) -> String
 
 // Errors
 
