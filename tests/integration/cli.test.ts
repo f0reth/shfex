@@ -105,10 +105,19 @@ describe("check", () => {
     expect(read("a.sh")).toBe("#!/bin/sh\necho hi\n");
   });
 
-  test("a BOM survives fixing", () => {
-    write({ "a.bash": "\ufeffecho `date`\n" });
-    run(["check", "--fix", "a.bash"]);
-    expect(read("a.bash")).toBe("\ufeffecho $(date)\n");
+  test("a BOM is kept, but is not a part of the script", () => {
+    write({ a: "\ufeff#!/bin/zsh\nrepeat 3 {  echo `date` }\n", "b.sh": "\ufeff#!/bin/ksh\n" });
+    const { files } = JSON.parse(run(["check", "--output-format", "json", "."]).stdout);
+    expect(files).toEqual([
+      expect.objectContaining({ path: "a", dialect: "zsh", syntaxValid: true }),
+    ]);
+    run(["check", "--fix", "a"]);
+    expect(read("a")).toBe("\ufeff#!/bin/zsh\nrepeat 3 {  echo $(date) }\n");
+    const formatted = "\ufeff#!/bin/zsh\nrepeat 3 { echo $(date); }\n";
+    expect(run(["format", "--stdin-filename", "a", "-"], { input: read("a") }).stdout).toBe(formatted);
+    expect(run(["format", "--diff", "a"]).stdout).toContain(" \ufeff#!/bin/zsh\n");
+    run(["format", "a"]);
+    expect(read("a")).toBe(formatted);
   });
 
   test("JSON output", () => {

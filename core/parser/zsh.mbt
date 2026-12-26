@@ -192,9 +192,13 @@ fn Parser::always(self : Parser, checkpoint : Int32, stop : Int32) -> Bool {
 }
 
 ///|
-/// `function` で始まる定義。名前は 0 個以上で、なければその場で実行する。
-fn Parser::zsh_function_keyword(self : Parser, stop : Int32) -> Unit {
-  let checkpoint = self.checkpoint()
+/// `function` で始まる定義。名前は 0 個以上で、なければその場で実行する。`checkpoint` 以降には、
+/// 前に置いたリダイレクトがある。
+fn Parser::zsh_function_keyword(
+  self : Parser,
+  checkpoint : Int32,
+  stop : Int32,
+) -> Unit {
   ignore(self.bump_keyword())
   self.skip_blanks()
   while !(self.literal_word(Word) is Some("{")) &&
@@ -303,7 +307,11 @@ fn Parser::zsh_word(
     }
     self.part(token)
     let next = self.after_continuations(self.peek(WordPart), WordPart)
-    guard is_word_part(next.kind) else { break }
+    // ブロックを閉じる `}` の前の行継続は、単語に含めない。
+    let is_closed = depth == 0 &&
+      next.end == next.start + 1 &&
+      self.lexer.at_closing_brace(next.start)
+    guard is_word_part(next.kind) && !is_closed else { break }
     while self.offset < next.start {
       self.bump(self.peek(WordPart))
     }
@@ -432,7 +440,7 @@ fn Parser::zsh_condition(self : Parser) -> Bool {
   }
   let token = self.peek(Conditional)
   let mut next = self.lexer.next(token.end, Conditional)
-  while next.kind is (Blank | LineContinuation | Newline) {
+  while next.kind is (Blank | LineContinuation | Comment | Newline) {
     next = self.lexer.next(next.end, Conditional)
   }
   // `[[ -n ]]` は、文字列の検査になる。

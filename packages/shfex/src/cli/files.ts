@@ -59,7 +59,13 @@ export function toFileError(error: unknown): unknown {
   return code === undefined || error instanceof FileError ? error : new FileError("read-error", message);
 }
 
-/** 不正な UTF-8 はエラーにする。BOM は、位置がずれず、書き戻しても残るように保持する。 */
+/** 先頭の BOM と、残りの内容に分ける。BOM がなければ空文字列。 */
+export function splitBom(text: string): { bom: string; source: string } {
+  const length = text.startsWith("\ufeff") ? 1 : 0;
+  return { bom: text.slice(0, length), source: text.slice(length) };
+}
+
+/** 不正な UTF-8 はエラーにする。書き戻しても残るように、BOM は保持する。 */
 export function decode(bytes: Uint8Array): string {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -82,7 +88,7 @@ export function readText(path: string): string {
 export function readIfPossible(path: string): string | null {
   try {
     if (!statSync(path).isFile()) return null;
-    return readText(path).replace(/^\ufeff/, "");
+    return splitBom(readText(path)).source;
   } catch {
     return null;
   }

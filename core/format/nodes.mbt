@@ -112,13 +112,15 @@ fn Printer::block(
   }
   let break_ : Break = if is_block { Split } else { Join }
   let needs_separator = self.statements(list, glue, break_)
-  // Zsh の `{ echo a}}` は `a}` を出力する。空白を加えると、`a` の後で閉じてしまう。
-  let is_attached = self.dialect is Zsh &&
-    is_list &&
-    self.last_end == close.start() &&
-    self.source[self.last_end - 1] == '}'
-  let glue = if !is_list || is_attached {
+  let is_attached = is_list && self.is_attached_brace(close.start())
+  let glue = if is_attached {
     ""
+  } else if !is_list {
+    if needs_separator && ends_with_prefix(list) {
+      ";"
+    } else {
+      ""
+    }
   } else if needs_separator {
     "; "
   } else {
@@ -127,6 +129,22 @@ fn Printer::block(
   let break_ : Break = if is_attached { Join } else { break_ }
   ignore(self.gap(close.start(), glue, break_, indent=outer))
   self.indent = outer
+}
+
+///|
+/// Zsh の `{ echo a}}` は `a}` を出力する。空白を加えると、`a` の後で閉じてしまう。
+fn Printer::is_attached_brace(self : Printer, close : Int32) -> Bool {
+  self.dialect is Zsh && self.last_end == close && self.source[close - 1] == '}'
+}
+
+///|
+/// 最後のパイプラインが `!` か `time` だけなら true。直後に `)` や `;;` は置けない。
+fn ends_with_prefix(node : @syntax.Node) -> Bool {
+  match significant(node).last() {
+    Some(Node({ kind: AndOr | Pipeline, .. } as node)) => ends_with_prefix(node)
+    Some(Token({ kind: Keyword, .. })) => node.kind is Pipeline
+    _ => false
+  }
 }
 
 ///|
@@ -600,7 +618,9 @@ fn Printer::case_clause(self : Printer, node : @syntax.Node) -> Unit {
       Token({ kind: Keyword, start, .. }) => {
         keywords += 1
         if keywords == 3 {
-          ignore(self.gap(start, glue, break_))
+          if !self.is_attached_brace(start) {
+            ignore(self.gap(start, glue, break_))
+          }
         } else if i > 0 {
           ignore(self.gap(start, " ", Join))
         }
@@ -664,7 +684,12 @@ fn Printer::case_item(self : Printer, node : @syntax.Node) -> Bool {
   self.indent = outer + 1
   let needs_separator = self.statements(list, " ", break_)
   if terminator is Some(token) {
-    ignore(self.gap(token.start, " ", break_))
+    let glue = if needs_separator && ends_with_prefix(list) {
+      "; "
+    } else {
+      " "
+    }
+    ignore(self.gap(token.start, glue, break_))
     self.token(token)
   }
   self.indent = outer

@@ -124,7 +124,8 @@ fn Analyzer::visit(self : Analyzer, node : @syntax.Node) -> Unit {
       Node(child) => self.visit(child)
       Token(token) => {
         match token.kind {
-          Blank | LineContinuation => ()
+          // Zsh では、行の先頭にも `;` を置ける。整形すると除かれる。
+          Blank | LineContinuation | Semi => ()
           Newline => {
             self.line_start = token.end
             self.is_line_used = false
@@ -349,21 +350,37 @@ fn next_line(source : String, offset : Int32) -> Int32 {
 }
 
 ///|
-/// コマンドの適用範囲。後ろに別のコマンドがなければ改行を含む。heredoc の本文は、同じ行に
-/// 続く別のコマンドより後ろにあるため、別の範囲とする。
+/// `offset` から続く空白と行継続の終わり。
+fn skip_blanks(source : String, offset : Int32) -> Int32 {
+  let mut end = offset
+  while end < source.length() {
+    match source[end:] {
+      [' ' | '\t' | '\r', ..] => end += 1
+      ['\\', '\n', ..] => end += 2
+      _ => break
+    }
+  }
+  end
+}
+
+///|
+/// コマンドの適用範囲。直後の `;` か `&` を含み、その後ろに何もなければ改行も含む。
+/// heredoc の本文は、同じ行に続く別のコマンドより後ろにあるため、別の範囲とする。
 fn Analyzer::command_ranges(
   self : Analyzer,
   command : @syntax.Node,
 ) -> Array[(Int32, Int32)] {
-  let mut end = command.end
-  while end < self.source.length() &&
-        self.source[end] is (' ' | '\t' | ';' | '&' | '\r') {
-    end += 1
+  let { source, .. } = self
+  let separator = skip_blanks(source, command.end)
+  let mut end = match source[separator:] {
+    // `;;` や `&&` は、コマンドの区切りではない。
+    [';', ';' | '&' | '|', ..] | ['&', '&', ..] => command.end
+    [';' | '&', ..] => separator + 1
+    _ => command.end
   }
-  end = if end >= self.source.length() || self.source[end] is ('\n' | '#') {
-    next_line(self.source, end)
-  } else {
-    command.end
+  let next = skip_blanks(source, end)
+  if next >= source.length() || source[next] is ('\n' | '#') {
+    end = next_line(source, next)
   }
   let ranges = [(command.start, end)]
   command.each(node => {

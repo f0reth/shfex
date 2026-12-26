@@ -195,7 +195,7 @@ fn Collector::add(
 ) -> Unit {
   let { routine, pipeline_end, subshell, } = scope
   // 文字列の中の参照は、関数を抜けた後に評価されることがある。
-  let is_local = access is (Read | Optional) &&
+  let is_local = access is (Read | Optional | Unset) &&
     self.program.routines[routine].declared.contains(name)
   let (start, end) = match self.site {
     Some(site) => (site.start, site.end)
@@ -227,13 +227,29 @@ fn Collector::visit(
     Subshell
     | CommandSubstitution
     | BacktickSubstitution
-    | ProcessSubstitution
-    | Coproc => self.subshell(node, scope, scope => self.children(node, scope))
+    | ProcessSubstitution =>
+      self.subshell(node, scope, scope => self.children(node, scope))
+    Coproc => {
+      self.subshell(node, scope, scope => self.children(node, scope))
+      if @ast.Coproc::Coproc(node).name() is Some({ start, end, .. }) {
+        // ファイル記述子の配列とプロセス ID を設定する。
+        let name = self.source[start:end].to_owned()
+        self.add(scope, Placeholder, name, start, end)
+        self.add(scope, Placeholder, "\{name}_PID", start, end)
+      }
+    }
+    BraceCommandSubstitution => {
+      self.children(node, scope)
+      if node.children.get(1) is Some(Token({ kind: ParameterOperator, .. })) {
+        // `${| cmd; }` は、`REPLY` の値になる。
+        self.add(scope, Mention, "REPLY", node.start, node.end)
+      }
+    }
     List => self.list(node, scope)
     SimpleCommand => self.simple_command(node, scope)
     ForClause | SelectClause => {
       for name in @ast.ForClause(node).names() {
-        self.target(name.0, scope)
+        self.target(self.argument(name.0), scope)
       }
       self.children(node, scope)
     }
@@ -257,7 +273,7 @@ fn Collector::visit(
       if access is Some(access) {
         for child in node.children {
           if child is Node({ kind: Word, .. } as word) {
-            ignore(self.operand(word, scope, access))
+            ignore(self.operand(self.argument(word), scope, access))
           }
         }
       }
@@ -626,16 +642,50 @@ fn Collector::expression(
 }
 
 ///|
+/// コマンドの引数か、その一部。
+priv struct Argument {
+  /// 引用符とエスケープを除いた内容。展開は書かれたまま残す。
+  text : String
+  start : Int32
+  end : Int32
+}
+
+///|
+fn Collector::argument(self : Collector, word : @syntax.Node) -> Argument {
+  let { source, .. } = self
+  let text = StringBuilder()
+  fn write(node : @syntax.Node) {
+    for child in node.children {
+      match child {
+        Token({ kind: SingleQuoted, start, end, }) =>
+          text.write_view(source[start + 1:end - 1])
+        // `$'...'` の中のエスケープは、そのまま残す。
+        Token({ kind: AnsiQuoted, start, end, }) =>
+          text.write_view(source[start + 2:end - 1])
+        Token({ kind: Escape, start, end, }) =>
+          text.write_view(source[start + 1:end])
+        Token({ kind: DoubleQuote | LineContinuation, .. }) => ()
+        Node({ kind: DoubleQuoted, .. } as node) => write(node)
+        _ => text.write_view(source[child.start():child.end()])
+      }
+    }
+  }
+
+  write(word)
+  { text: text.to_string(), start: word.start, end: word.end, }
+}
+
+///|
 /// 引数の `name` か `name[...]`。変数名の形でなければ false を返す。
 fn Collector::operand(
   self : Collector,
-  word : @syntax.Node,
+  argument : Argument,
   scope : Scope,
   access : Access,
 ) -> Bool {
-  let text = self.source[word.start:word.end]
+  let { text, start, end: argument_end, } = argument
   let end = name_end(text, 0)
-  // Zsh の `read "name?prompt"` は、引用しなければ `?` で終わる。
+  // Zsh の `read "name?prompt"`。
   guard end > 0 &&
     (
       end == text.length() ||
@@ -644,7 +694,13 @@ fn Collector::operand(
     ) else {
     return false
   }
-  self.add(scope, access, text[:end].to_owned(), word.start, word.start + end)
+  let name = text[:end].to_owned()
+  let end = if self.source[start:argument_end].has_prefix(name) {
+    start + end
+  } else {
+    argument_end
+  }
+  self.add(scope, access, name, start, end)
   true
 }
 
@@ -652,10 +708,10 @@ fn Collector::operand(
 /// 値を設定する変数の名前を受け取る引数。`$name` のような引数なら、対象は決まらない。
 fn Collector::target(
   self : Collector,
-  word : @syntax.Node,
+  argument : Argument,
   scope : Scope,
 ) -> Unit {
-  if !self.operand(word, scope, Placeholder) {
+  if !self.operand(argument, scope, Placeholder) {
     self.program.is_opaque = true
   }
 }
@@ -833,6 +889,7 @@ fn Collector::command(
     }
   }
   let text = (word : @syntax.Node) => source[word.start:word.end]
+  let unquoted = () => arguments.map(word => self.argument(word).text[:])
   if scope.routine == GLOBAL && program.calls_may_change_options() {
     self.apply_called_options(words)
   }
@@ -861,7 +918,7 @@ fn Collector::command(
         self.load(node, target, scope)
       }
     Some("set") => {
-      let arguments = arguments.map(text)
+      let arguments = unquoted()
       if set_option(arguments, 'a', "allexport") is Some(true) {
         program.exports_all = true
       }
@@ -870,13 +927,22 @@ fn Collector::command(
       }
     }
     Some("shopt") =>
-      if shopt_option(arguments.map(text), "lastpipe") is Some(is_lastpipe) {
+      if shopt_option(unquoted(), "lastpipe") is Some(is_lastpipe) {
         program.options = { ..program.options, is_lastpipe, }
         program.has_lastpipe = program.has_lastpipe || is_lastpipe
       }
-    Some("unset") =>
-      for argument in arguments {
-        ignore(self.operand(argument, scope, Optional))
+    Some("unset") => {
+      let (options, names) = self.options(arguments, _ => false)
+      // `-f` は、変数ではなく関数を削除する。
+      if !options.any(option => option.0 == 'f') {
+        for name in names {
+          ignore(self.operand(name, scope, Unset))
+        }
+      }
+    }
+    Some("trap") =>
+      if self.options(arguments, _ => false).1 is [action, ..] {
+        self.trap(node, action.text)
       }
     Some("let") =>
       for argument in arguments {
@@ -887,32 +953,46 @@ fn Collector::command(
             self.expression(start, end, scope, is_variable=false)
         }
       }
-    Some("[" | "test") =>
+    Some("[" | "test") => {
+      let arguments = arguments.map(word => self.argument(word))
       for i in 1..<arguments.length() {
-        if text(arguments[i - 1]) == "-v" {
+        if arguments[i - 1].text == "-v" {
           ignore(self.operand(arguments[i], scope, Optional))
         }
       }
-    Some("read") => self.read(arguments, scope)
+    }
+    Some("read") => {
+      let is_zsh = self.dialect is Zsh
+      let (options, names) = self.options(arguments, option => {
+        option is ('d' | 't' | 'u') ||
+        (!is_zsh && option is ('a' | 'i' | 'n' | 'N' | 'p'))
+      })
+      self.option_target(options, 'a', scope)
+      for name in names {
+        self.target(name, scope)
+      }
+    }
     Some("getopts") =>
       if arguments is [_, name, ..] {
+        self.target(self.argument(name), scope)
+      }
+    Some("printf") => {
+      let (options, _) = self.options(arguments, option => option == 'v')
+      self.option_target(options, 'v', scope)
+    }
+    Some("wait") => {
+      let (options, _) = self.options(arguments, option => option == 'p')
+      self.option_target(options, 'p', scope)
+    }
+    Some("mapfile" | "readarray") => {
+      let (_, names) = self.options(arguments, option => {
+        option is ('d' | 'n' | 'O' | 's' | 'u' | 'C' | 'c')
+      })
+      // 省略すると `MAPFILE` に設定する。
+      if names is [name, ..] {
         self.target(name, scope)
       }
-    Some("printf") =>
-      if arguments is [option, name, ..] && text(option) == "-v" {
-        self.target(name, scope)
-      }
-    Some("wait") =>
-      if arguments is [option, name, ..] && text(option) == "-p" {
-        self.target(name, scope)
-      }
-    Some("mapfile" | "readarray") =>
-      // 省略すると `MAPFILE` に設定する。オプションの値は、変数名とみなしても害がない。
-      if arguments.last() is Some(name) && !text(name).has_prefix("-") {
-        if is_name(text(name)) || text(name).has_prefix("$") {
-          self.target(name, scope)
-        }
-      }
+    }
     Some(name) if self.dialect is Zsh &&
       self.zsh_command(name, arguments, scope) => ()
     Some(_) =>
@@ -922,6 +1002,7 @@ fn Collector::command(
           self.children(argument, scope)
         } else if is_name(text(argument)) {
           // 変数名を受け取る関数かもしれない。
+          let argument = self.argument(argument)
           ignore(self.operand(argument, scope, Mention))
           if self.dialect is Zsh {
             // `zstyle -s` や `vared` のように、変数を設定する組み込みコマンドが多い。
@@ -1009,7 +1090,7 @@ fn Collector::declaration(
   let declared = []
   let mut flags = ""
   for argument in arguments {
-    let text = self.source[argument.start:argument.end]
+    let { text, .. } = self.argument(argument)
     if text.has_prefix("-") || text.has_prefix("+") {
       flags = "\{flags}\{text}"
       if self.dialect is Zsh && text.contains("T") {
@@ -1028,7 +1109,7 @@ fn Collector::declaration(
     let (name, start, end) = match name {
       Some({ start, end, .. }) =>
         (self.source[start:end].to_owned(), start, end)
-      None if is_name(text) => (text.to_owned(), argument.start, argument.end)
+      None if is_name(text) => (text, argument.start, argument.end)
       None => {
         // `export "$name=$value"` では、対象が決まらない。
         program.is_opaque = true
@@ -1069,37 +1150,74 @@ fn Collector::declaration(
 }
 
 ///|
-fn Collector::read(
+/// `trap` に渡したコマンド。いつ実行されるかわからないため、呼び出されない関数の本体として走査する。
+fn Collector::trap(
+  self : Collector,
+  command : @syntax.Node,
+  action : String,
+) -> Unit {
+  let { program, .. } = self
+  let parsed = @parser.parse(action, self.dialect)
+  guard !self.is_reloaded && parsed.errors.is_empty() else { return }
+  let routine = program.routines.length()
+  program.routines.push(Routine::new())
+  let options = program.options
+  let collector = {
+    ..self,
+    source: action,
+    site: Some(self.site.unwrap_or(command)),
+  }
+  collector.visit(parsed.root, { routine, pipeline_end: -1, subshell: None, })
+  program.options = options
+}
+
+///|
+/// 引数を、先頭にあるオプションと残りに分ける。`takes_value` のオプションの値は、`-a name` とも
+/// `-aname` とも書ける。
+fn Collector::options(
   self : Collector,
   arguments : ArrayView[@syntax.Node],
+  takes_value : (UInt16) -> Bool,
+) -> (Array[(UInt16, Argument?)], ArrayView[Argument]) {
+  let options = []
+  let mut rest = arguments.map(word => self.argument(word))[:]
+  while rest is [{ text, start, end, }, .. following] {
+    guard text.has_prefix("-") && text != "-" else { break }
+    rest = following
+    guard text != "--" else { break }
+    for i in 1..<text.length() {
+      let option = text[i]
+      if !takes_value(option) {
+        options.push((option, None))
+        continue
+      }
+      if i + 1 < text.length() {
+        // 引用されていれば、値だけの範囲は決まらない。
+        let is_plain = self.source[start:end] == text
+        let start = if is_plain { start + i + 1 } else { start }
+        let text = text[i + 1:].to_owned()
+        options.push((option, Some({ text, start, end, })))
+      } else if rest is [value, .. following] {
+        options.push((option, Some(value)))
+        rest = following
+      }
+      break
+    }
+  }
+  (options, rest)
+}
+
+///|
+/// `option` の値にある名前の変数に設定する。
+fn Collector::option_target(
+  self : Collector,
+  options : Array[(UInt16, Argument?)],
+  option : UInt16,
   scope : Scope,
 ) -> Unit {
-  let mut is_value = false
-  let mut is_option = true
-  for argument in arguments {
-    if is_value {
-      is_value = false
-      continue
-    }
-    let text = self.source[argument.start:argument.end]
-    if is_option && text.has_prefix("-") && text != "--" {
-      for i in 1..<text.length() {
-        match text[i] {
-          'a' | 'i' | 'n' | 'N' | 'p' if self.dialect is Zsh => ()
-          // 次の引数の配列名は、変数名と同じく扱う。
-          'a' => break
-          'd' | 'i' | 'n' | 'N' | 'p' | 't' | 'u' => {
-            is_value = i + 1 == text.length()
-            break
-          }
-          _ => ()
-        }
-      }
-      continue
-    }
-    if text != "--" {
-      is_option = false
-      self.target(argument, scope)
+  for entry in options {
+    if entry is (name, Some(value)) && name == option {
+      self.target(value, scope)
     }
   }
 }

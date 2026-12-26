@@ -326,6 +326,27 @@ test "rereading an arithmetic expansion does not queue heredocs twice" {
 }
 
 ///|
+test "`${ cmd; }` ends at a brace followed by other characters" {
+  for
+    source in [
+      "a \"${ b; }\"", "a \"${| b; }c\"", "a ${ b; }c${ d; }$e", "a ${ b\n}c", "a ${ b & }c",
+      "a ${ (b) }c", "a ${ { b; }}", "a ${ { b; }; }c", "a ${ b }; }c", "a ${ b=${ c; }d; }e",
+      "a <<A\n${ b; }c\nA\n", "a ${ `b; }c`; }",
+    ] {
+    assert_eq(errors(source, Bash), [], msg=source)
+  }
+  for
+    source, expected in {
+      "a ${ { b; }c; }": ["unexpected `c` @11 \"c\""],
+      "a ${ $(b; }c); }": ["unexpected `}c` @10 \"}c\""],
+      "a ${ $({ b; }c); }": ["unexpected `c` @13 \"c\""],
+      "a \"${ b }\"": ["expected `\"` to close this @9 \"\\\"\""],
+    } {
+    assert_eq(errors(source, Bash), expected, msg=source)
+  }
+}
+
+///|
 test "Bats tests need a name and a body" {
   for
     source, expected in {
@@ -349,6 +370,8 @@ test "Zsh errors" {
   for
     source, expected in {
       "if [[ a ]] { b": ["expected `}` to close this @11 \"{\""],
+      "[[ -t # c\n-t 1 ]]": ["expected `]]` @13 \"1\""],
+      "[[ -t # c\n]]": [],
       "if a; { b }": ["expected `then` to close this @0 \"if\""],
       "{ a } }": ["unexpected `}` @6 \"}\""],
       "echo a)": ["unexpected `)` @6 \")\""],
@@ -357,6 +380,8 @@ test "Zsh errors" {
       "foreach a (1) b": ["expected `end` to close this @0 \"foreach\""],
       "a=1 () { b }": ["unexpected `(` @4 \"(\""],
       "for a 3<&0(b) c": [],
+      "coproc repeat 3 { a }": [],
+      "coproc foreach a (b) c; end": [],
       "case a in (')') b;; esac": [],
       "case a in (\")\") b;; esac": [],
       "case a in ('\\') b;; esac": [],

@@ -82,7 +82,13 @@ fn is_same_after_replacement(
   inner : StringView,
 ) -> Bool {
   let source = "$(\{inner})"
-  let parsed = @parser.parse(source, context.options.dialect)
+  let { dialect, .. } = context.options
+  // `${ ...; }` の内側の `$(...)` では、`}x` も `}` で閉じる。
+  if inner.contains("}") &&
+    !@parser.parse("${ \{source}; }", dialect).errors.is_empty() {
+    return false
+  }
+  let parsed = @parser.parse(source, dialect)
   guard parsed.errors.is_empty() &&
     parsed.root.children is [Node({ kind: SimpleCommand, .. } as command)] &&
     command.children is [Node({ kind: Word, .. } as word)] &&

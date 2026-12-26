@@ -10,6 +10,8 @@ enum Access {
   Read
   /// 未設定でもよい参照（`${x:-}` など）。
   Optional
+  /// `unset` の対象。値は参照しない。
+  Unset
   /// 参照かもしれない名前（単一引用符の中の `$x` や、引数に渡した `x` など）。
   Mention
   Write
@@ -158,7 +160,7 @@ pub fn Program::is_variable(self : Program, name : String) -> Bool {
   self.references.any(reference => {
     !reference.is_included &&
     reference.name == name &&
-    reference.access is (Read | Optional)
+    reference.access is (Read | Optional | Unset)
   })
 }
 
@@ -174,7 +176,7 @@ pub fn Program::unused(
     return []
   }
   let reads = self.index(reference => {
-    reference.access is (Read | Optional | Mention)
+    reference.access is (Read | Optional | Unset | Mention)
   })
   let placeholders = self.index(reference => reference.access is Placeholder)
   let is_visible = self.visibility()
@@ -223,9 +225,11 @@ pub fn Program::undefined(self : Program) -> Array[Reference] {
   let definitions = self.index(reference => {
     reference.access is (Write | Placeholder | Declare | Environment)
   })
-  let guards = self.index(reference => reference.access is Optional)
+  let guards = self.index(reference => reference.access is (Optional | Unset))
   let is_visible = self.visibility()
-  let seen : Set[String] = Set([])
+  let reported : Set[String] = Set([])
+  // 同じ関数の中の参照は、結果も同じになる。
+  let checked : Set[(String, Int32)] = Set([])
   let undefined = []
   for reference in self.references {
     let { name, access, routine, .. } = reference
@@ -234,7 +238,8 @@ pub fn Program::undefined(self : Program) -> Array[Reference] {
       name.iter().any(char => char is ('a'..<='z')) &&
       !self.is_predefined(name) &&
       !guards.contains(name) &&
-      !seen.contains(name) else {
+      !reported.contains(name) &&
+      checked.insert_and_check((name, routine)) else {
       continue
     }
     let is_defined = definitions
@@ -242,7 +247,7 @@ pub fn Program::undefined(self : Program) -> Array[Reference] {
       .unwrap_or([])
       .any(definition => is_visible(self.owner(definition), routine))
     if !is_defined {
-      seen.insert(name)
+      reported.insert(name)
       undefined.push(reference)
     }
   }
@@ -356,10 +361,14 @@ fn is_special(name : String) -> Bool {
   | "SHELL"
   | "SRANDOM"
   | "TERM"
+  | "TEXTDOMAIN"
+  | "TEXTDOMAINDIR"
   | "TIMEFORMAT"
   | "TMOUT"
   | "TMPDIR"
-  | "TZ")
+  | "TZ"
+  | "auto_resume"
+  | "histchars")
 }
 
 ///|

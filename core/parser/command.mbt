@@ -139,6 +139,7 @@ fn Parser::closer(self : Parser) -> Int32 {
   match self.peek(Command).kind {
     RParen => RPAREN
     RBrace => RBRACE
+    Literal if self.at_attached_brace() => RBRACE
     SemiSemi | SemiAnd | SemiSemiAnd => CASE_END
     Literal =>
       match self.keyword(Command) {
@@ -161,8 +162,19 @@ fn Parser::closer(self : Parser) -> Int32 {
 ///|
 /// 現在の単語を予約語として積む。
 fn Parser::bump_keyword(self : Parser) -> @syntax.Token {
-  self.push(Keyword, self.peek(Command).end)
+  let end = if self.at_attached_brace() {
+    self.offset + 1
+  } else {
+    self.peek(Command).end
+  }
+  self.push(Keyword, end)
   self.last_token()
+}
+
+///|
+/// `"${ a; }"` のように、直後に文字が続くこともある `}`。
+fn Parser::at_attached_brace(self : Parser) -> Bool {
+  self.braced && self.char(self.offset) == '}'
 }
 
 ///|
@@ -360,7 +372,7 @@ fn Parser::command(self : Parser, stop : Int32) -> Bool {
       match self.keyword(Command) {
         Some(Function) => {
           if self.is_zsh() {
-            self.zsh_function_keyword(stop)
+            self.zsh_function_keyword(checkpoint, stop)
           } else {
             self.function_keyword(stop)
           }
@@ -765,7 +777,18 @@ fn Parser::case_item(self : Parser, stop : Int32, end : Int32) -> Bool {
 fn Parser::at_compound(self : Parser) -> Bool {
   self.peek(Command).kind is LParen ||
   self.keyword(Command)
-  is Some(If | While | Until | For | Select | Case | LBrace | DoubleLBracket)
+  is Some(
+    If
+    | While
+    | Until
+    | For
+    | Foreach
+    | Repeat
+    | Select
+    | Case
+    | LBrace
+    | DoubleLBracket,
+  )
 }
 
 ///|

@@ -1,7 +1,7 @@
 // 設定ファイルの探索と読み込み。解釈はコアの `resolveConfig` が担う。
 import { statSync } from "node:fs";
 import type { ConfigValues, Engine, ResolvedConfig } from "../types.js";
-import { FileError, parent, readText } from "./files.js";
+import { FileError, parent, readText, splitBom } from "./files.js";
 import type { Report } from "./report.js";
 
 /** あるディレクトリの直下のファイルに適用する設定ファイル。 */
@@ -49,7 +49,7 @@ export class ConfigLoader {
     let text = this.#texts.get(path);
     if (text === undefined) {
       try {
-        text = readText(path).replace(/^\ufeff/, "");
+        text = splitBom(readText(path)).source;
       } catch (error) {
         if (!(error instanceof FileError && error.code === "not-found")) throw error;
         text = null;

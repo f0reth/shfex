@@ -139,10 +139,11 @@ fn Parser::substitution(
   let start = self.at(self.offset)
   self.push(open, end)
   let opener = self.last_token()
-  let { pending_start, quoted, substituted, .. } = self
+  let { pending_start, quoted, substituted, braced, .. } = self
   self.pending_start = self.pending.length()
   self.quoted = false
   self.substituted = true
+  self.braced = braced || open is BraceCommandOpen
   let kind : @syntax.NodeKind = if open is BraceCommandOpen {
     if self.char(self.offset) == '|' {
       // `${| cmd; }` の `|` は、展開の種類を示す。
@@ -166,6 +167,7 @@ fn Parser::substitution(
   self.pending_start = pending_start
   self.quoted = quoted
   self.substituted = substituted
+  self.braced = braced
   ignore(self.wrap(checkpoint, kind))
 }
 

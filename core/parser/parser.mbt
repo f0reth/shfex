@@ -99,6 +99,9 @@ priv struct Parser {
   mut quoted : Bool
   /// `$(...)` の内側。
   mut substituted : Bool
+  /// `${ ...; }` の内側。間に `$(...)` があってもよい。コマンドの先頭の `}` は、直後に文字が
+  /// 続いても閉じる。
+  mut braced : Bool
 }
 
 ///|
@@ -158,6 +161,7 @@ fn Parser::new(
     pending_start: 0,
     quoted: false,
     substituted: false,
+    braced: false,
   }
 }
 

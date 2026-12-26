@@ -530,9 +530,10 @@ pub fn FunctionDefinition::names(self : FunctionDefinition) -> Array[Word] {
   for child in self.0.children {
     match child {
       Node({ kind: Word, .. } as word) => names.push(Word(word))
+      // Zsh では、`function` の前にもリダイレクトを置ける。
+      Node({ kind: Redirect, .. }) | Token(_) => ()
       // 本体の後ろの単語は、その場で実行する関数の引数。
       Node(_) => break
-      Token(_) => ()
     }
   }
   names

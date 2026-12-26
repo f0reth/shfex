@@ -4,7 +4,7 @@ import { basename, extname } from "node:path";
 import { EXCLUDED_DIRECTORIES, type Ignores } from "../ignore.js";
 import type { Engine, ResolvedConfig } from "../types.js";
 import type { ConfigLoader } from "./config.js";
-import { absolute, canonical, display, parent, toFileError } from "./files.js";
+import { absolute, canonical, display, parent, splitBom, toFileError } from "./files.js";
 import { enter, open } from "./ignore.js";
 import type { Report } from "./report.js";
 
@@ -26,7 +26,8 @@ function readShebang(path: string): string | undefined {
   try {
     const buffer = Buffer.alloc(SHEBANG_LIMIT);
     const head = buffer.toString("utf8", 0, readSync(file, buffer, 0, SHEBANG_LIMIT, 0));
-    return /^#(?:!|compdef|autoload)/.test(head) ? head.split("\n", 1)[0] : undefined;
+    const { source } = splitBom(head);
+    return /^#(?:!|compdef|autoload)/.test(source) ? source.split("\n", 1)[0] : undefined;
   } finally {
     closeSync(file);
   }

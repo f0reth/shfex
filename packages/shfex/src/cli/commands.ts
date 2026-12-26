@@ -3,7 +3,7 @@ import type { ConfigValues, Diagnostic, Engine, LintOptions, LintResult, Resolve
 import { ConfigLoader } from "./config.js";
 import { unifiedDiff } from "./diff.js";
 import { Discovery } from "./discover.js";
-import { absolute, decode, display, FileError, readIfPossible, readText, writeText } from "./files.js";
+import { absolute, decode, display, FileError, readIfPossible, readText, splitBom, writeText } from "./files.js";
 import { Report } from "./report.js";
 
 export interface CommonOptions {
@@ -30,6 +30,8 @@ interface Input {
   /** 未対応の方言をエラーにするか。探索で見つかったファイルなら対象外とする。 */
   isExplicit: boolean;
   config: ResolvedConfig;
+  /** `source` より前にあり、書き出すときに戻す BOM。なければ空文字列。 */
+  bom: string;
   source: string;
 }
 interface Job {
@@ -67,7 +69,9 @@ async function run(
 ): Promise<number> {
   const configs = new ConfigLoader(engine, report, options.overrides, options.configPath);
   const discovery = new Discovery(engine, configs, report, operation, options.forceExclude);
-  const statuses: number[] = [];
+  // 対象のファイルがなければ undefined。
+  let exitCode: number | undefined;
+  const add = (status: number) => (exitCode = Math.max(exitCode ?? 0, status));
 
   if (isStdin(options)) {
     const path = options.stdinFilename ?? "-";
@@ -75,12 +79,12 @@ async function run(
       const file = absolute(path);
       const config = configs.resolve(file);
       if (config) {
-        const source = await readStdin();
+        const text = await readStdin();
         if (!discovery.isExcluded(file, config)) {
-          statuses.push(handle({ path, filename: display(file), isExplicit: true, config, source }) ?? 0);
+          add(handle({ path, filename: display(file), isExplicit: true, config, ...splitBom(text) }) ?? 0);
         } else if (isFilter) {
           // エディターなどは出力で内容を置き換えるため、入力をそのまま返す。
-          print(source);
+          print(text);
         }
       }
     } catch (error) {
@@ -90,17 +94,17 @@ async function run(
     for (const { path: file, isExplicit, config } of discovery.run(options.paths)) {
       const path = display(file);
       try {
-        const status = handle({ path, filename: path, isExplicit, config, source: readText(file) });
-        if (status !== undefined) statuses.push(status);
+        const status = handle({ path, filename: path, isExplicit, config, ...splitBom(readText(file)) });
+        if (status !== undefined) add(status);
       } catch (error) {
         report.add(path, error);
       }
     }
-    if (statuses.length === 0 && report.errors.length === 0) {
+    if (exitCode === undefined && report.errors.length === 0) {
       printError("warning: no shell scripts found\n");
     }
   }
-  return Math.max(0, ...statuses, report.errors.length > 0 ? 2 : 0);
+  return report.errors.length > 0 ? 2 : (exitCode ?? 0);
 }
 
 /** 直接指定されたファイルならエラーにし、探索で見つかったファイルなら対象外とする。 */
@@ -139,7 +143,7 @@ export async function check(engine: Engine, options: CheckOptions): Promise<numb
     operation: "lint",
     isFilter,
     handle(input) {
-      const { path, filename, config, source } = input;
+      const { path, filename, config, bom, source } = input;
       // `__proto__` という名前のファイルも、通常のキーとして扱う。
       const sources: Record<string, string | null> = Object.create(null);
       const lintOptions = { dialect: config.dialect, rules: config.rules, filename, sources };
@@ -155,9 +159,9 @@ export async function check(engine: Engine, options: CheckOptions): Promise<numb
           if (!fixed.ok) throw new Error("internal error: a valid script could not be fixed");
           ({ output, appliedCount, remaining: diagnostics } = fixed);
         }
-        if (isFilter) print(output);
+        if (isFilter) print(bom + output);
         else if (output !== source) {
-          writeText(path, output);
+          writeText(path, bom + output);
           texts.delete(path);
         }
       }
@@ -192,7 +196,7 @@ export async function format(engine: Engine, options: FormatOptions): Promise<nu
     operation: "format",
     isFilter,
     handle(input) {
-      const { path, filename, config, source } = input;
+      const { path, filename, config, bom, source } = input;
       const result = engine.format(source, { dialect: config.dialect, filename });
       if (!result.ok) {
         const { diagnostics } = result;
@@ -202,15 +206,15 @@ export async function format(engine: Engine, options: FormatOptions): Promise<nu
       }
       const { output, changed } = result;
       if (isFilter) {
-        print(output);
+        print(bom + output);
         return 0;
       }
       if (!changed) return 0;
       if (diff) {
-        print(unifiedDiff(path, source, output));
+        print(unifiedDiff(path, bom + source, bom + output));
         return 1;
       }
-      if (!check) writeText(path, output);
+      if (!check) writeText(path, bom + output);
       print(`${path}\n`);
       return check ? 1 : 0;
     },

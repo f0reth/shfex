@@ -114,6 +114,18 @@ test "compound commands" {
 }
 
 ///|
+test "`!` and `time` alone keep their separators" {
+  check({
+    "(  time;  )": "(time;)\n",
+    "(a &&  !  ;)": "(a && !;)\n",
+    "a $(time  -p ;)": "a $(time -p;)\n",
+    "(time\n)": "(\n\ttime\n)\n",
+    "(time a;)": "(time a)\n",
+    "case a in b) time; ;; esac": "case a in b) time; ;; esac\n",
+  })
+}
+
+///|
 test "case" {
   check({
     "case a in b)c;;esac": "case a in b) c ;; esac\n",
@@ -200,6 +212,27 @@ test "format suppressions keep the original text" {
     "# shfex-ignore format\na  b ;  ": "# shfex-ignore format\na  b ;  \n",
     "# shfex-ignore format\ncat  <<A;  b\n c\nA\nd  e": "# shfex-ignore format\ncat  <<A;  b\n c\nA\nd e\n",
   })
+}
+
+///|
+test "suppressions apply to the same commands after formatting" {
+  check({
+    "case x in\na)\n# shfex-ignore SH001\nb $c ;;\nesac": "case x in\na)\n\t# shfex-ignore SH001\n\tb $c\n\t;;\nesac\n",
+    "case x in\na)\n# shfex-ignore SH001\nb $c;&\nd) ;;\nesac": "case x in\na)\n\t# shfex-ignore SH001\n\tb $c\n\t;&\nd) ;;\nesac\n",
+    "case x in\na)\n# shfex-ignore format\nb  c & ;;\nesac": "case x in\na)\n\t# shfex-ignore format\nb  c &\n\t;;\nesac\n",
+    "{\n# shfex-ignore SH001\na $b & }": "{\n\t# shfex-ignore SH001\n\ta $b &\n}\n",
+    "(\n# shfex-ignore SH001\na $b \\\n& )": "(\n\t# shfex-ignore SH001\n\ta $b &\n)\n",
+    "a &&\n# shfex-ignore SH001\nb $c &&\nd": "a &&\n\t# shfex-ignore SH001\n\tb $c &&\n\td\n",
+  })
+  for
+    source, expected in {
+      "; # shfex-ignore SH004\na": "# shfex-ignore SH004\na\n",
+      "; # shfex-ignore format\na  b": "# shfex-ignore format\na  b\n",
+      "case x in\na)\n# shfex-ignore SH004\nb;|\nesac": "case x in\na)\n\t# shfex-ignore SH004\n\tb\n\t;|\nesac\n",
+      "{\n# shfex-ignore SH004\na &! }": "{\n\t# shfex-ignore SH004\n\ta &!\n}\n",
+    } {
+    assert_eq(format(source, dialect=Zsh), expected, msg=source)
+  }
 }
 
 ///|
@@ -313,6 +346,8 @@ test "Zsh" {
       "repeat 3 do a; done": "repeat 3; do a; done\n",
       "()\n{ a\n}  b >  c": "() {\n\ta\n} b >c\n",
       "function  { a }  b": "function { a; } b\n",
+      ">a  function  f  { b }": ">a function f { b; }\n",
+      ">a  function  () { b }  c": ">a function () { b; } c\n",
       "function   f () {a}": "function f() { a; }\n",
       "f   g ()   a": "f g() a\n",
       "case a {\nb) c;|\n  (d|e)f) g\n}": "case a {\nb) c ;|\n(d|e)f) g\n}\n",
@@ -328,7 +363,11 @@ test "Zsh" {
       "a=(  *(.)  ${(s: :)b} )": "a=(*(.) ${(s: :)b})\n",
       "echo   $a[1]  $( b  c )": "echo $a[1] $(b c)\n",
       "{ echo a}": "{ echo a; }\n",
+      "{ echo a\\\n}": "{ echo a\\\n}\n",
       "{ echo a}}": "{ echo a}}\n",
+      "case a {  b) c d}}": "case a { b) c d}}\n",
+      "case a {  b) c }}": "case a { b) c }}\n",
+      "case a {\nb) c }}": "case a {\nb) c }}\n",
       "{ if a; then b; fi}": "{ if a; then b; fi; }\n",
       "{ [[ a ]]}": "{ [[ a ]]; }\n",
       "( )": "( )\n",
