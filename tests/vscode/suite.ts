@@ -55,7 +55,7 @@ const shown = (uri: vscode.Uri) =>
     .getDiagnostics(uri)
     .filter(({ source }) => source === "shfex")
     .map(({ code, message, severity, range: { start, end } }) => [
-      code, message, SEVERITIES[severity], start.line, start.character, end.line, end.character,
+      typeof code === "object" ? code.value : code, message, SEVERITIES[severity], start.line, start.character, end.line, end.character,
     ]);
 const codes = (document: vscode.TextDocument) => shown(document.uri).map(([code]) => code);
 
@@ -143,6 +143,9 @@ const tests: Record<string, () => Promise<void>> = {
     edit.insert(document.uri, new vscode.Position(1, 0), "echo $1\n");
     await vscode.workspace.applyEdit(edit);
     await eventually(() => equal(codes(document), ["SH001"]));
+    const code = vscode.languages.getDiagnostics(document.uri).find(({ source }) => source === "shfex")?.code;
+    const target = typeof code === "object" ? code.target.toString() : undefined;
+    equal(target, "https://github.com/f0reth/shfex/blob/main/docs/rules/SH001.md");
     await vscode.commands.executeCommand("workbench.action.files.revert");
     await eventually(() => equal(codes(document), []));
   },

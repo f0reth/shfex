@@ -40,6 +40,7 @@ npm run bench:cli   # CLI の総実行時間
 | `packages/shfex` | npm パッケージ。CLI は `src/cli.ts` と `src/cli/` |
 | `packages/vscode` | VS Code 拡張機能 |
 | `packages/playground` | Web Playground。`dist` を静的なサイトとして配信する |
+| `docs/rules` | ルールの説明。拡張機能の診断からリンクする |
 | `benchmarks` | [ベンチマーク](benchmarks/README.md)と結果（[コア](benchmarks/results/2026-12-24-phase3.md)、[CLI](benchmarks/results/2026-12-24-phase4.md)、[VS Code](benchmarks/results/2026-12-25-phase5.md)、[Phase 6](benchmarks/results/2026-12-25-phase6.md)） |
 | `tests/integration` | JS API、CLI、設定のスキーマ、配布物、バックエンドの一致のテスト |
 | `tests/compatibility` | `bash -n` / `dash -n` との比較、[意図した差](tests/compatibility/differences.mjs)、変換前後の実行結果の比較、OSS のスクリプトでの検証 |

@@ -2,7 +2,7 @@
 
 A linter and formatter for POSIX sh, Bash, Bats and Zsh scripts. It works on the desktop, in remote windows, and in VS Code for the Web, without installing anything else. Scripts are never sent anywhere.
 
-- Problems are reported while you type. Variables are followed into sourced files, as they are saved on disk.
+- Problems are reported while you type. Click the code of a problem, such as `SH001`, to read why it matters and how to fix it. Variables are followed into sourced files, as they are saved on disk.
 - **Format Document** and format on save.
 - Quick fixes, including comments that suppress a rule.
 - **Fix All** applies every safe fix.

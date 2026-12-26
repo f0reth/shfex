@@ -15,6 +15,8 @@ const SEVERITIES = {
   info: vscode.DiagnosticSeverity.Information,
 };
 
+const RULES_URL = "https://github.com/f0reth/shfex/blob/main/docs/rules";
+
 export interface Finding { diagnostic: Diagnostic; shown: vscode.Diagnostic }
 export interface LintedDocument {
   source: string;
@@ -36,7 +38,10 @@ export function lintRun(document: vscode.TextDocument): "onType" | "onSave" | "o
 
 function show({ code, message, severity, range }: Diagnostic): vscode.Diagnostic {
   const shown = new vscode.Diagnostic(toRange(range), message, SEVERITIES[severity]);
-  shown.code = code;
+  // ルール以外の診断には、説明のページがない。
+  shown.code = /^SH\d+$/.test(code)
+    ? { value: code, target: vscode.Uri.parse(`${RULES_URL}/${code}.md`) }
+    : code;
   shown.source = "shfex";
   return shown;
 }

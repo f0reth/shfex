@@ -66,28 +66,28 @@ Files given as arguments are always processed, unless `--force-exclude` is set.
 
 | Rule | Reports | Fix |
 | --- | --- | --- |
-| SH001 | Unquoted variables that undergo word splitting and globbing | unsafe |
-| SH002 | Unquoted command substitutions | unsafe |
-| SH003 | Unquoted `$@` | unsafe |
-| SH004 | Backticks instead of `$(...)` | safe |
-| SH005 | `cd` without handling a failure | unsafe |
-| SH006 | `read` without `-r` | unsafe |
-| SH007 | `for x in $(ls ...)` | |
-| SH008 | Missing spaces around comparison operators, as in `[ $a=b ]` | |
-| SH009 | `==` inside `[ ... ]` in POSIX sh and Zsh | safe |
-| SH010 | Bash syntax in POSIX sh | |
-| SH011 | Redirections in the wrong order, as in `2>&1 >file` | |
-| SH012 | Exit statuses hidden by `local x=$(cmd)` or `export x=$(cmd)` | |
-| SH013 | `rm -r "$dir/"*` and others that delete `/` if the variable is empty | unsafe |
-| SH014 | CRLF line endings | unsafe |
-| SH015 | Missing shebang | |
-| SH016 | Variables that are never used | |
-| SH017 | Variables that are never assigned | |
-| SH018 | Variables assigned in a pipeline and read after it, where the value is lost | |
-| SH019 | `local` outside a function | |
-| SH020 | Commands after `exit` or `return` that never run | |
-| SH021 | `$x=1` instead of `x=1` | unsafe |
-| SH022 | `x = 1` instead of `x=1`, when the script reads `$x` | |
+| [SH001](https://github.com/f0reth/shfex/blob/main/docs/rules/SH001.md) | Unquoted variables that undergo word splitting and globbing | unsafe |
+| [SH002](https://github.com/f0reth/shfex/blob/main/docs/rules/SH002.md) | Unquoted command substitutions | unsafe |
+| [SH003](https://github.com/f0reth/shfex/blob/main/docs/rules/SH003.md) | Unquoted `$@` | unsafe |
+| [SH004](https://github.com/f0reth/shfex/blob/main/docs/rules/SH004.md) | Backticks instead of `$(...)` | safe |
+| [SH005](https://github.com/f0reth/shfex/blob/main/docs/rules/SH005.md) | `cd` without handling a failure | unsafe |
+| [SH006](https://github.com/f0reth/shfex/blob/main/docs/rules/SH006.md) | `read` without `-r` | unsafe |
+| [SH007](https://github.com/f0reth/shfex/blob/main/docs/rules/SH007.md) | `for x in $(ls ...)` | |
+| [SH008](https://github.com/f0reth/shfex/blob/main/docs/rules/SH008.md) | Missing spaces around comparison operators, as in `[ $a=b ]` | |
+| [SH009](https://github.com/f0reth/shfex/blob/main/docs/rules/SH009.md) | `==` inside `[ ... ]` in POSIX sh and Zsh | safe |
+| [SH010](https://github.com/f0reth/shfex/blob/main/docs/rules/SH010.md) | Bash syntax in POSIX sh | |
+| [SH011](https://github.com/f0reth/shfex/blob/main/docs/rules/SH011.md) | Redirections in the wrong order, as in `2>&1 >file` | |
+| [SH012](https://github.com/f0reth/shfex/blob/main/docs/rules/SH012.md) | Exit statuses hidden by `local x=$(cmd)` or `export x=$(cmd)` | |
+| [SH013](https://github.com/f0reth/shfex/blob/main/docs/rules/SH013.md) | `rm -r "$dir/"*` and others that delete `/` if the variable is empty | unsafe |
+| [SH014](https://github.com/f0reth/shfex/blob/main/docs/rules/SH014.md) | CRLF line endings | unsafe |
+| [SH015](https://github.com/f0reth/shfex/blob/main/docs/rules/SH015.md) | Missing shebang | |
+| [SH016](https://github.com/f0reth/shfex/blob/main/docs/rules/SH016.md) | Variables that are never used | |
+| [SH017](https://github.com/f0reth/shfex/blob/main/docs/rules/SH017.md) | Variables that are never assigned | |
+| [SH018](https://github.com/f0reth/shfex/blob/main/docs/rules/SH018.md) | Variables assigned in a pipeline and read after it, where the value is lost | |
+| [SH019](https://github.com/f0reth/shfex/blob/main/docs/rules/SH019.md) | `local` outside a function | |
+| [SH020](https://github.com/f0reth/shfex/blob/main/docs/rules/SH020.md) | Commands after `exit` or `return` that never run | |
+| [SH021](https://github.com/f0reth/shfex/blob/main/docs/rules/SH021.md) | `$x=1` instead of `x=1` | unsafe |
+| [SH022](https://github.com/f0reth/shfex/blob/main/docs/rules/SH022.md) | `x = 1` instead of `x=1`, when the script reads `$x` | |
 
 `*.bats` files are Bats. The dialect of other files comes from `# shellcheck shell=...` or the shebang, then from names such as `*.zsh` and `.zshrc`, and defaults to Bash.
 
