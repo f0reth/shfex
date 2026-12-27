@@ -739,6 +739,29 @@ pub fn Word::unquoted(self : Word, source : String) -> String {
 }
 
 ///|
+/// 展開も、`$'...'` の中のエスケープも含まなければ、引用符とエスケープを除いた内容。
+pub fn Word::static_text(self : Word, source : String) -> String? {
+  fn is_static(node : @syntax.Node) -> Bool {
+    node.children.all(child => {
+      match child {
+        Token({ kind: AnsiQuoted, .. } as token) =>
+          !token.text(source).contains("\\")
+        Token({ kind, .. }) =>
+          kind
+          is (Literal | Escape | SingleQuoted | DoubleQuote | LineContinuation)
+        Node(node) => node.kind is DoubleQuoted && is_static(node)
+      }
+    })
+  }
+
+  if is_static(self.0) {
+    Some(self.unquoted(source))
+  } else {
+    None
+  }
+}
+
+///|
 /// 名前の前の `#`（長さ）または `!`（間接参照）。
 pub fn ParameterExpansion::prefix(self : ParameterExpansion) -> @syntax.Token? {
   for child in self.0.children {

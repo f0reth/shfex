@@ -19,6 +19,9 @@ enum Access {
   Write
   /// 使わないこともある代入（`read` と `for` の変数など）。
   Placeholder
+  /// 代入か宣言かもしれない引数（`$keyword x=1` など）。SH018 では、代入とは断定しない。
+  /// 値は `Collector::dynamic_arguments` の番号。
+  Possible(Int32)
   /// 値のない宣言（`local x`）。
   Declare
   /// コマンドに渡す環境変数（`x=1 cmd`）。
@@ -46,6 +49,8 @@ pub struct Reference {
   priv access : Access
   /// 代入か宣言が決める型。型を変えなければ None。
   priv shape : Shape?
+  /// 代入する文字列。静的に決まらなければ None。
+  priv value : String?
   /// 属する関数。`Program::routines` の番号。
   priv routine : Int32
   /// 同じ関数の中で、これを含む最も内側のパイプラインの終わり。なければ -1。
@@ -297,7 +302,9 @@ pub fn Program::unused(
   let reads = self.index(reference => {
     reference.access is (Read | Optional | Unset | UnsetElement | Mention)
   })
-  let placeholders = self.index(reference => reference.access is Placeholder)
+  let placeholders = self.index(reference => {
+    reference.access is (Placeholder | Possible(_))
+  })
   let is_visible = self.visibility()
   let seen : Set[(Int32, String)] = Set([])
   let unused = []
@@ -335,7 +342,8 @@ pub fn Program::undefined(self : Program) -> Array[Reference] {
     return []
   }
   let definitions = self.index(reference => {
-    reference.access is (Write | Placeholder | Declare | Environment)
+    reference.access
+    is (Write | Placeholder | Possible(_) | Declare | Environment)
   })
   let guards = self.index(reference => {
     reference.access is (Optional | Unset | UnsetElement)

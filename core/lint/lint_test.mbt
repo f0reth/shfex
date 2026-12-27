@@ -1212,6 +1212,8 @@ test "SH016 unused-variable" {
       "f() { local a; run; }": ["a"],
       "a=1; trap 'a=2' INT; run": ["a"],
       "a=1; unset -f a; run": ["a"],
+      "a=1; \"$K/tool\" a; run": ["a"],
+      "k=dd; a=1; $k a=2; run": ["a"],
       "declare -A map; run": ["map"],
       "a=(1 2); run": ["a"],
       "readonly a=1; run": ["a"],
@@ -1250,6 +1252,8 @@ test "SH016 unused-variable" {
       "PATH=/bin; run", "IFS=,; run", "_a=1; run", "a=1; run a", "read -r a b; echo $a",
       "for a in 1 2; do run; done", "local_a=1; eval \"$x\"; run", "a=1; echo ${!b}",
       "f() { local -n r=$1; r=1; }; f a; run",
+      // コマンド名が展開で決まれば、宣言かもしれない。
+       "k=export; a=1; $k a; run", "k=export; $k a=1; a=2; run", "k=dd; a=1; $k a; run",
       // 呼び出し先では、ローカル変数が見える。
        "f() { local a=1; g; }; g() { echo $a; }; f", "f() { local a=1; run g; }; g() { echo $a; }; f",
       "f() { local a=1; trap 'g 1' EXIT; }; g() { echo $a; }; f", "f() { local a=1; \"$1\"; }; g() { echo $a; }; f g",
@@ -1342,8 +1346,64 @@ test "SH017 undefined-variable" {
       "f() { echo $a; }; g() { f; }; a=x g", "f() { echo $a; }; a=x run f", "f() { echo $a; }; a=x \"$1\"",
       "f() { echo $a; }; a=x . ./lib.sh", "declare -p a; run", "f() { echo $a; }; a=x f",
       "f() { echo $a; }; g() { a=x f; }; g", "ab\\\n1c=(x y); echo $ab1c", "a+\\\n=(x); echo $a",
+      // コマンド名が展開で決まれば、引数は代入か宣言かもしれない。
+       "k=local; f() { $k a=\"$HOME/x\" b; echo $a $b; }; f", "k=export; \"$k\" \"a=1\" b+=2; echo $a $b",
+      "k=declare; command ${k} a[0]=1; echo $a", "$(k) -r a=1; echo $a", "\"local\" a=1; echo $a",
+      "k=export; $k a\\\nb=1; echo $ab", "k=local; f() { $k a=1; g; }; g() { echo $a; }; f",
+      "k=read; $k -r a; echo $a",
+      // 変数の名前も展開で決まれば、どの変数に代入するかわからない。
+       "k=export; $k \"$n=1\"; echo $a", "$K ${n}_x+=1; echo $a", "k=declare; $k \"$n[0]\"=1; echo $a",
+      "$K \"$n\"=1; echo $a", "k=declare; $k \"${n}[$i]=1\"; echo $a", "k=local; f() { $k \"$n\"; echo $a; }; f",
+      "k=read; $k -r \"$n\"; echo $a", "$K export \"$n\"; echo $a", "$K \"local\" a=1; echo $a",
+      // コマンド名になる変数の値が、1 つでも宣言か、静的に決まらない。
+       "k=dd; k=local; $k a=1; echo $a", "$k a=1; k=local; echo $a", "k=dd; k=$1; $k a=1; echo $a",
+      "for k in dd; do $k a=1; done; echo $a", "k=dd; k+=x; $k a=1; echo $a", "k=(dd); $k a=1; echo $a",
+      "k='command export'; $k a=1; echo $a", "k=${K:-dd}; $k a=1; echo $a", "k=dd; ${k:-local} a=1; echo $a",
+      // 最初の引数の宣言は、コマンド名が空か `command` なら実行される。
+       "k=; $k export \"$n\"; echo $a", "k=dd; k=; $k export a=1; echo $a", "k=command; $k export \"$n\"; echo $a",
+      "\"command\" export \"$n\"; echo $a",
+      // 展開の中の `/` は、パスの区切りではない。
+       "k=export; ${k//z/} a=1; echo $a", "k=export; \"${k/z/}\" a=1; echo $a", "$(run /x) a=1; echo $a",
+      // `$'...'` の中のエスケープは、復号しない。
+       "k=$'ex\\x70ort'; $k a=1; echo $a", "$'ex\\x70ort' a=1; echo $a", "k=$'export'; $k a=1; echo $a",
+      "$K $'a=x\\ty'; echo $a",
+      // `printf -v` と `wait -p` は、オプションの値の変数に代入する。
+       "k=printf; $k -v \"$n\" x; echo $a", "k=printf; $k -v\"$n\" x; echo $a", "k=printf; $k -v a x; echo $a",
+      "k=printf; $k -va x; echo $a", "k='printf -v'; $k a x; echo $a", "k=command; $k printf -v \"$n\" x; echo $a",
+      "\"printf\" -v \"$n\" x; echo $a", "k=wait; $k -np \"$n\"; echo $a", "k=wait; $k -p a; echo $a",
+      // コマンド名になる変数を、別の宣言かもしれないコマンドが変える。
+       "k=echo; $K k=1; $k a=1; echo $a", "j=export; k=echo; $k a=1; $j k=local; echo $a",
+      "i=export; j=echo; k=echo; $k a=1; $j k=1; $i j=1; echo $a",
+      // 値は、タブと改行でも分割される。
+       "k=\"export\tb=1\"; $k a=1; echo $a", "k='command\nexport'; $k a=1; echo $a",
+      "k=command; $k \"$C\" a=1; echo $a", "k='command -p'; $k export a=1; echo $a",
     ] {
     assert_eq(variables("SH017", source), [], msg=source)
+  }
+  for
+    source in [
+      "k=local; f() { $k b=$a; }; f", "$K --a=1 -a 1a=1 a-b=1 a.b; echo $a", "\"$K/tool\" a=1; echo $a",
+      "run a=1; echo $a",
+      // コマンド名になる変数の値が、すべて宣言ではない。
+       "k=dd; $k a=1; echo $a", "k='sudo dd'; \"${k}\" a; echo $a", "$k a=1; k=dd; echo $a",
+      "f() { local k; k=\"dd\"; $k a=1; echo $a; }; f", "k=dd; $k \"$N=1\" \"$N\"; echo $a",
+      "\"dd\" a=1; echo $a", "k=printf; $k \"$N\"; echo $a", "k=dd; $\\\nk a=1; echo $a",
+      "k=echo; $k export \"$N\" \"$N=1\" a=1; echo $a", "\"echo\" export \"$N\" a=1; echo $a",
+      "k=$'dd'; $k a=1; echo $a", "${K//z/}/tool a=1; echo $a", "$K'/tool' a=1; echo $a",
+      // `printf` と `wait` の、オプションの値ではない引数。
+       "k=printf; $k '%s' \"$N=1\"; echo $a", "k=printf; $k a=1; echo $a", "k=printf; $k -v b \"$N=1\" a; echo $a",
+      "k=printf; $k -- -v a; echo $a", "k=wait; $k \"$N\" a; echo $a", "k=command; $k printf \"$N=1\"; echo $a",
+      // 代入しないコマンドの引数は、コマンド名になる変数も変えない。
+       "k=echo; $k k=1; $k a=1; echo $a", "j=echo; k=echo; $j k=1; $k j=1; $k a=1; echo $a",
+      // 変数の名前になりえないか、宣言とは考えにくい引数。
+       "$K \"$N\" \"$N:b=1\" \"--b=$N\" \"$N[b]\"; echo $a",
+    ] {
+    assert_eq(variables("SH017", source), ["$a"], msg=source)
+  }
+  for dialect in ([Posix, Bats, Zsh] : Array[@syntax.Dialect]) {
+    // shebang のない Zsh のファイルは、読み込まれるものとみなされる。
+    let source = "#!/bin/zsh\nk=local; f() { $k a=1; echo $a $b; }; f"
+    assert_eq(variables("SH017", source, dialect~), ["$b"])
   }
   assert_eq(variables("SH017", "f() { local a\\\nb=1; }; f; echo $ab"), ["$ab"])
   // 特殊組み込みコマンドの前の代入は、POSIX では後に残る。
@@ -1426,6 +1486,8 @@ test "SH018 lost-assignment" {
       "f() { g; }; g() { shopt -s lastpipe; }; f; run | read -r a; echo $a", "shopt -s lastpipe; a=1 | read -r a; echo $a",
       "run | read -r a; for a in 1; do echo $a; done", "run | f; f() { a=1; }; echo $a",
       "! a=1; echo $a", "a=1; run | while read -r a; do :; done; echo $a", "a=1 run | b; echo $a",
+      // コマンド名が展開で決まれば、代入とは限らない。
+       "a=1; f() { run | $k a; echo $a; }; f", "run | $k a=1; echo $a", "run | read -r a; $k a=1; echo $a",
       "shopt -s lastpipe; set -m; set +m; run | read -r a; echo $a", "shopt -s lastpipe; set x -m; run | read -r a; echo $a",
       "shopt -s lastpipe; f() { set +m; }; set -m; f; run | read -r a; echo $a",
       "set -m; f() { set +m; }; f; shopt -s lastpipe; run | read -r a; echo $a",

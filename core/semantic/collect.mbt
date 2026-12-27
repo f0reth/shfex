@@ -24,6 +24,9 @@ priv struct Collector {
   /// 代入する変数の名前と、値を算術式として調べる処理。宣言が代入より後にあることもあるため、
   /// 走査を終えてから、`integers` にあるものだけを行う。
   values : Array[(String, () -> Unit)]
+  /// コマンド名が展開で決まるコマンドの、代入か宣言かもしれない引数。コマンド名への代入が後に
+  /// あることもあるため、走査を終えてから調べる。
+  dynamic_arguments : Array[DynamicArgument]
   /// 読み込んだことがあるファイルの走査。
   is_reloaded : Bool
   /// 読み込んだファイルの走査なら、対象のファイルで読み込むコマンド。
@@ -70,6 +73,7 @@ priv struct LoadedAssignment {
   name : String
   access : Access
   shape : Shape?
+  value : String?
   /// 読み込むファイルの中のパイプラインとサブシェルに含まれる。
   is_in_pipeline : Bool
   is_in_subshell : Bool
@@ -113,6 +117,7 @@ pub fn analyze(
     parsed: Map([]),
     integers: Set([]),
     values: [],
+    dynamic_arguments: [],
     is_reloaded: false,
     site: None,
   }
@@ -128,6 +133,7 @@ pub fn analyze(
       collect()
     }
   }
+  collector.resolve_commands()
   program
 }
 
@@ -196,11 +202,12 @@ fn Collector::add(
   name : String,
   start : Int32,
   end : Int32,
-  shape~ : Shape? = if access is (Write | Placeholder) {
+  shape~ : Shape? = if access is (Write | Placeholder | Possible(_)) {
     Some(Unknown)
   } else {
     None
   },
+  value? : String,
 ) -> Unit {
   let { routine, pipeline_end, subshell, branch, } = scope
   // 文字列の中の参照は、関数を抜けた後に評価されることがある。
@@ -216,6 +223,7 @@ fn Collector::add(
     end,
     access,
     shape,
+    value,
     routine,
     pipeline_end,
     subshell,
@@ -791,7 +799,12 @@ fn Collector::assigned(
     }
     // Zsh では、位置パラメータにも代入できる。
     if is_name(text) {
-      self.add(scope, access, text, name.start, name.end, shape~)
+      let value = match assignment.value() {
+        Some(value) if shape is Some(Scalar) => value.static_text(self.source)
+        None if shape is Some(Scalar) => Some("")
+        _ => None
+      }
+      self.add(scope, access, text, name.start, name.end, shape~, value?)
     }
   }
 }
@@ -916,6 +929,21 @@ fn Collector::command_name(self : Collector, word : @syntax.Node) -> String? {
 }
 
 ///|
+/// `"$dir/tool"` のように、展開の外に `/` がある単語。関数や組み込みコマンドの名前ではない。
+fn Collector::is_path(self : Collector, word : @syntax.Node) -> Bool {
+  word.children
+  .iter()
+  .any(child => {
+    match child {
+      Token({ kind: Literal | Escape | SingleQuoted | AnsiQuoted, .. } as token) =>
+        token.text(self.source).contains("/")
+      Node({ kind: DoubleQuoted, .. } as node) => self.is_path(node)
+      _ => false
+    }
+  })
+}
+
+///|
 /// コマンド名と引数。引数の中の展開は、すでに集めている。
 fn Collector::command(
   self : Collector,
@@ -943,8 +971,11 @@ fn Collector::command(
     self.apply_called_options(words)
   }
   match self.command_name(name) {
-    // `"$dir/tool"` は関数ではない。
-    None => if !text(name).contains("/") { routine.calls_anything = true }
+    None =>
+      if !self.is_path(name) {
+        routine.calls_anything = true
+        self.dynamic_command(name, arguments, scope)
+      }
     Some(
       "eval"
       | "bats_load_library"
@@ -1062,15 +1093,23 @@ fn Collector::command(
           // `alias a="$b"` など。
           self.children(argument, scope)
         } else if is_name(text(argument)) {
-          // 変数名を受け取る関数かもしれない。
-          let argument = self.argument(argument)
-          ignore(self.operand(argument, scope, Mention))
-          if self.dialect is Zsh {
-            // `zstyle -s` や `vared` のように、変数を設定する組み込みコマンドが多い。
-            ignore(self.operand(argument, scope, Placeholder))
-          }
+          self.mention(self.argument(argument), scope)
         }
       }
+  }
+}
+
+///|
+/// 引数の名前。変数名を受け取る関数かもしれない。
+fn Collector::mention(
+  self : Collector,
+  argument : Argument,
+  scope : Scope,
+) -> Unit {
+  ignore(self.operand(argument, scope, Mention))
+  if self.dialect is Zsh {
+    // `zstyle -s` や `vared` のように、変数を設定する組み込みコマンドが多い。
+    ignore(self.operand(argument, scope, Placeholder))
   }
 }
 
@@ -1121,8 +1160,7 @@ fn Collector::apply_called_options(
   let name = words[0]
   let caller = {
     ..Routine::new(),
-    calls_anything: self.command_name(name) is None &&
-    !self.source[name.start:name.end].contains("/"),
+    calls_anything: self.command_name(name) is None && !self.is_path(name),
   }
   for word in words {
     self.calls(word, caller)
@@ -1380,7 +1418,7 @@ fn Collector::visit_once(
   }
   if self.loads.get(key) is Some({ assignments, options, }) {
     for assignment in assignments {
-      let { name, access, shape, is_in_pipeline, is_in_subshell, } = assignment
+      let { name, access, shape, value, is_in_pipeline, is_in_subshell, } = assignment
       let scope = {
         routine,
         pipeline_end: if is_in_pipeline {
@@ -1395,7 +1433,7 @@ fn Collector::visit_once(
         },
         branch,
       }
-      self.add(scope, access, name, start, end, shape~)
+      self.add(scope, access, name, start, end, shape~, value?)
     }
     program.options = options
     return
@@ -1405,11 +1443,12 @@ fn Collector::visit_once(
   let assignments = Set([])
   for reference in references[first:] {
     if reference.routine == routine &&
-      reference.access is (Write | Placeholder | Declare) {
+      reference.access is (Write | Placeholder | Possible(_) | Declare) {
       assignments.insert({
         name: reference.name,
         access: reference.access,
         shape: reference.shape,
+        value: reference.value,
         is_in_pipeline: reference.pipeline_end != pipeline_end,
         is_in_subshell: reference.subshell != subshell,
       })
