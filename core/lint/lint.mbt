@@ -38,8 +38,10 @@ priv struct Context {
   is_sourced : Bool
   /// errexit が有効だと判断できる（SH005）。
   mut errexit : Bool?
-  /// コマンド置換が errexit を引き継ぐ（SH005）。
-  mut inherits_errexit : Bool
+  /// コマンド置換が errexit を引き継ぐか（SH005）。
+  mut inheritance : Inheritance
+  /// 関数の呼び出し（SH005）。
+  calls : Calls
   /// Zsh の `KSH_ARRAYS` をどこかで有効にする。
   uses_ksh_arrays : Bool
   /// `KSH_ARRAYS` が有効か。判断できなければ None。
@@ -105,13 +107,15 @@ pub fn lint(
     ancestors: [],
     is_sourced,
     errexit: Some(false),
-    inherits_errexit: options.dialect is (Posix | Zsh),
+    inheritance: Inheritance::constant(true),
+    calls: Calls::new(),
     uses_ksh_arrays: options.dialect is Zsh &&
     changes_ksh_arrays(source, parsed.root, is_enabled => is_enabled),
     ksh_arrays: Some(false),
   }
   let enabled = rules.filter(rule => (options.is_enabled)(rule.code))
   context.visit(enabled, parsed.root)
+  context.report_unchecked_cds()
   let diagnostics = syntax_errors(parsed)
   let limit = parsed.errors
     .iter()
@@ -177,8 +181,8 @@ fn Context::visit(
     @ast.Redirect(node).operator() is Some({ kind: DLess | DLessDash, .. }) {
     return
   }
-  let is_subshell = self.is_subshell(node)
-  let { errexit, inherits_errexit, ksh_arrays, .. } = self
+  let is_subshell = is_subshell(self.ancestors.last(), node)
+  let { errexit, ksh_arrays, .. } = self
   self.enter_ksh_arrays(node)
   for rule in rules {
     (rule.check)(self, node)
@@ -192,7 +196,6 @@ fn Context::visit(
   ignore(self.ancestors.pop())
   if is_subshell {
     self.errexit = errexit
-    self.inherits_errexit = inherits_errexit
   }
   self.leave_ksh_arrays(node, ksh_arrays, is_subshell)
 }

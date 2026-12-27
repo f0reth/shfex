@@ -6,4 +6,5 @@ import {
   "f0reth/shfex/semantic",
   "f0reth/shfex/suppression",
   "f0reth/shfex/syntax",
+  "moonbitlang/core/immut/sorted_set",
 }

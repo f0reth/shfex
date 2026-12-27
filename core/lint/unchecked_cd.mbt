@@ -10,7 +10,18 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
       // Bats は、テストとその準備を errexit が有効な状態で実行する。
       context.options.dialect is Bats || errexit_option(options) is Some(true),
     )
+    collect_functions(context.source, node, context.calls.functions)
+    context.inheritance = Inheritance::analyze(
+      context.source,
+      node,
+      context.options.dialect,
+      context.calls.functions,
+    )
   }
+  if node.kind is FunctionDefinition {
+    context.track_definition(node)
+  }
+  context.track_call(node)
   match context.command_name(node) {
     Some("set") => context.track_errexit(node)
     Some("setopt" | "unsetopt" as name) if context.options.dialect is Zsh => {
@@ -28,21 +39,7 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
         }
       }
     }
-    // Bash は、これがなければコマンド置換の中で errexit を解除する。
-    Some("shopt") =>
-      match
-        @semantic.shopt_option(
-          argument_texts(context.source, node),
-          "inherit_errexit",
-        ) {
-        Some(true) =>
-          if context.ancestors.length() == 1 {
-            context.inherits_errexit = true
-          }
-        Some(false) => context.inherits_errexit = false
-        None => ()
-      }
-    Some("cd") if !context.exits_on_failure(node) => {
+    Some("cd") => {
       let arguments = @ast.SimpleCommand(node).arguments()
       // `cd /` は失敗しない。
       if arguments is [.. options, argument] &&
@@ -53,39 +50,238 @@ fn unchecked_cd(context : Context, node : @syntax.Node) -> Unit {
       guard context.unhandled_exit(node) is Some(exit) else { return }
       // `a && cd b` に `||` を加えると、`a` の失敗でも終了してしまう。
       let is_chained = context.ancestors.last() is Some({ kind: AndOr, .. })
-      context.report(
-        "SH005",
-        Warning,
-        node.start,
-        node.end,
-        "the following commands run in the wrong directory if `cd` fails",
-        fixes=if is_chained {
-          []
-        } else {
-          [
-            {
-              title: "Add `|| \{exit}`",
-              safe: false,
-              edits: [{ start: node.end, end: node.end, text: " || \{exit}", }],
-            },
-          ]
-        },
-      )
+      let report = () => {
+        context.report(
+          "SH005",
+          Warning,
+          node.start,
+          node.end,
+          "the following commands run in the wrong directory if `cd` fails",
+          fixes=if is_chained {
+            []
+          } else {
+            [
+              {
+                title: "Add `|| \{exit}`",
+                safe: false,
+                edits: [
+                  { start: node.end, end: node.end, text: " || \{exit}", },
+                ],
+              },
+            ]
+          },
+        )
+      }
+      let is_enabled = context.errexit is Some(true)
+      context.calls.reports.push(context.site(node, is_enabled, report))
     }
     _ => ()
   }
 }
 
 ///|
+/// errexit の状態。
+#derive(Eq, Hash)
+priv enum Errexit {
+  /// 条件などで終了ステータスを使うため、`set -e` を実行しても効果がない。
+  Ignored
+  /// 無効だが、`set -e` を実行すれば有効になる。
+  Disabled
+  Enabled
+}
+
+///|
+/// 関数の本体を実行し始めるときの状態。
+#derive(Eq, Hash)
+priv struct CallState {
+  errexit : Errexit
+  /// コマンド置換が errexit を引き継ぐ。
+  inherits : Bool
+}
+
+///|
+/// 関数の呼び出しか `cd`。errexit の状態は、関数を呼び出したときの状態のままなら None。
+priv struct Site[T] {
+  /// これを含む関数の名前。最上位は None。
+  callers : Array[String?]
+  /// 関数を呼び出すときに、コマンド置換が errexit を引き継ぐ場合の状態。
+  inherited : Errexit?
+  /// 引き継がない場合の状態。
+  isolated : Errexit?
+  /// 呼び出す関数の名前と `Inheritance` の状態か、`cd` を報告する処理。
+  target : T
+}
+
+///|
+/// 関数の呼び出し方。本体での errexit の効果は、呼び出すときの状態で決まる。
+priv struct Calls {
+  /// ファイルで定義するすべての関数。
+  functions : Set[String]
+  /// 走査した関数と、定義したときにコマンド置換が errexit を引き継ぐか。
+  definitions : Array[(String, Bool)]
+  /// 呼び出し元ごとの、関数の呼び出し。
+  calls : Map[String?, Array[Site[(String, Bool?)]]]
+  reports : Array[Site[() -> Unit]]
+  /// リストの開始位置ごとの、直下の `set` が最後に決めた errexit の状態。
+  lists : Map[Int32, Bool]
+}
+
+///|
+fn Calls::new() -> Calls {
+  {
+    functions: Set([]),
+    definitions: [],
+    calls: Map([]),
+    reports: [],
+    lists: Map([]),
+  }
+}
+
+///|
+/// 関数を `caller` の状態で呼び出したときの errexit の状態。
+fn[T] Site::errexit(self : Site[T], caller : CallState) -> Errexit {
+  if caller.errexit is Ignored {
+    return Ignored
+  }
+  let errexit = if caller.inherits { self.inherited } else { self.isolated }
+  errexit.unwrap_or(caller.errexit)
+}
+
+///|
+/// 引用符とエスケープを除いたコマンド名。
+fn called_name(source : String, node : @syntax.Node) -> String? {
+  guard node.kind is SimpleCommand else { return None }
+  @ast.SimpleCommand(node).name().map(name => name.unquoted(source))
+}
+
+///|
+fn function_names(source : String, node : @syntax.Node) -> Array[String] {
+  @ast.FunctionDefinition(node).names().map(name => name.unquoted(source))
+}
+
+///|
+fn collect_functions(
+  source : String,
+  node : @syntax.Node,
+  functions : Set[String],
+) -> Unit {
+  if node.kind is FunctionDefinition {
+    for name in function_names(source, node) {
+      functions.insert(name)
+    }
+  }
+  for child in node.children {
+    if child is Node(child) {
+      collect_functions(source, child, functions)
+    }
+  }
+}
+
+///|
+/// 処理中のノードを含む、最も内側の関数の名前。最上位は None。その場で実行する名前のない関数は、外側の一部とみなす。
+fn Context::enclosing_functions(self : Context) -> Array[String?] {
+  for ancestor in self.ancestors.rev_iter() {
+    if ancestor.kind is FunctionDefinition {
+      let names = function_names(self.source, ancestor)
+      if !names.is_empty() {
+        return names.map(name => Some(name))
+      }
+    }
+  }
+  [None]
+}
+
+///|
+fn Context::track_definition(self : Context, node : @syntax.Node) -> Unit {
+  let inherits = self.inheritance.at_command(node) is Some(true)
+  for name in function_names(self.source, node) {
+    self.calls.definitions.push((name, inherits))
+  }
+}
+
+///|
+/// 関数の呼び出しなら記録する。
+fn Context::track_call(self : Context, node : @syntax.Node) -> Unit {
+  guard called_name(self.source, node) is Some(name) else { return }
+  // Bats の `run` は、errexit を無効にして引数のコマンドを実行する。
+  let is_run = self.options.dialect is Bats && name == "run"
+  let callee = if is_run {
+    argument_texts(self.source, node)
+    .iter()
+    .find_first(argument => !argument.has_prefix("-") && argument != "!")
+    .map(argument => argument.to_owned())
+  } else {
+    Some(name)
+  }
+  guard callee is Some(callee) && self.calls.functions.contains(callee) else {
+    return
+  }
+  // `set -e` より前で定義した関数からも、`set -e` の後で呼び出しうる。そのため、無効だと
+  // 断定するのは、解除した可能性があるときだけにする。
+  let target = (callee, self.inheritance.at_command(node))
+  let site = self.site(node, self.errexit is Some(_), target)
+  let site = if is_run {
+    { ..site, inherited: Some(Ignored), isolated: Some(Ignored), }
+  } else {
+    site
+  }
+  for caller in site.callers {
+    self.calls.calls.get_or_init(caller, () => []).push(site)
+  }
+}
+
+///|
+/// 呼び出し元から順に errexit の状態を求め、効果がないことがある `cd` を報告する。
+fn Context::report_unchecked_cds(self : Context) -> Unit {
+  let { definitions, calls, reports, .. } = self.calls
+  let states : Map[String?, Set[CallState]] = Map([])
+  let trace = (caller : String?, state : CallState) => {
+    let queue = [(caller, state)]
+    while queue.pop() is Some((caller, state)) {
+      if states.get_or_init(caller, () => Set([])).insert_and_check(state) {
+        for call in calls.get(caller).unwrap_or([]) {
+          let (callee, inherits) = call.target
+          let next = {
+            errexit: call.errexit(state),
+            inherits: inherits.unwrap_or(state.inherits),
+          }
+          queue.push((Some(callee), next))
+        }
+      }
+    }
+  }
+  trace(None, { errexit: Enabled, inherits: true, })
+  // 呼び出しが見つからない関数は、定義したときの状態で呼び出すものとする。
+  for definition in definitions {
+    let (name, inherits) = definition
+    if !states.contains(Some(name)) {
+      trace(Some(name), { errexit: Enabled, inherits, })
+    }
+  }
+  for site in reports {
+    let is_unchecked = site.callers.any(caller => {
+      states
+      .get(caller)
+      .unwrap_or(Set([]))
+      .iter()
+      .any(state => !(site.errexit(state) is Enabled))
+    })
+    if is_unchecked {
+      (site.target)()
+    }
+  }
+}
+
+///|
 /// `node` をサブシェルで実行する。内側での設定の変更は、外側に影響しない。
-fn Context::is_subshell(self : Context, node : @syntax.Node) -> Bool {
+fn is_subshell(parent : @syntax.Node?, node : @syntax.Node) -> Bool {
   node.kind
   is (Subshell
   | CommandSubstitution
   | BacktickSubstitution
   | ProcessSubstitution
   | Coproc) ||
-  (match self.ancestors.last() {
+  (match parent {
     Some({ kind: List, .. } as list) => is_background(list, node)
     // 最後のコマンドは、Zsh や `lastpipe` では現在のシェルで実行する。
     Some({ kind: Pipeline, .. } as pipeline) =>
@@ -101,11 +297,40 @@ fn errexit_option(arguments : Array[StringView]) -> Bool? {
 }
 
 ///|
-/// `node` が失敗すると、errexit によって後続のコマンドが実行されないと判断できる。
-fn Context::exits_on_failure(self : Context, node : @syntax.Node) -> Bool {
-  guard self.errexit is Some(is_enabled) else { return false }
-  // 最も内側のコマンド置換で決まった状態。
-  let mut substituted = None
+/// `node` での errexit の状態を求める。`is_enabled` が false なら、`node` までに有効になったとは
+/// 判断できない。
+fn[T] Context::site(
+  self : Context,
+  node : @syntax.Node,
+  is_enabled : Bool,
+  target : T,
+) -> Site[T] {
+  let state = inherits => {
+    match self.local_errexit(node, inherits) {
+      None if !is_enabled => Some(Disabled)
+      // 以前の `set +e` が、条件分岐などを通して影響しうる。
+      Some(Enabled) if self.errexit is None => Some(Disabled)
+      errexit => errexit
+    }
+  }
+  {
+    callers: self.enclosing_functions(),
+    inherited: state(true),
+    isolated: state(false),
+    target,
+  }
+}
+
+///|
+/// `node` を含む関数の中で決まる errexit の状態。`inherits` は、関数を呼び出すときの
+/// `inherit_errexit` の状態。関数を呼び出したときの状態のままなら None。
+fn Context::local_errexit(
+  self : Context,
+  node : @syntax.Node,
+  inherits : Bool,
+) -> Errexit? {
+  // 最も内側のコマンド置換か、関数の本体で決まった状態。
+  let mut errexit = None
   let mut child = node
   for i = self.ancestors.length() - 1; i >= 0; i = i - 1 {
     let parent = self.ancestors[i]
@@ -117,54 +342,59 @@ fn Context::exits_on_failure(self : Context, node : @syntax.Node) -> Bool {
         .any(token => token.text(self.source) == "!")
       IfClause | WhileClause | UntilClause =>
         is_condition(parent.children, child)
+      // その場で実行する名前のない関数は、外側の一部とみなす。
+      FunctionDefinition if !function_names(self.source, parent).is_empty() =>
+        break
       _ => false
     }
     // 終了ステータスを使うコマンドの内側では、`set -e` を実行しても効果がない。
     if is_status_used {
-      return false
+      return Some(Ignored)
     }
-    if substituted is None &&
-      parent.kind is List &&
-      i > 0 &&
-      self.ancestors[i - 1].kind
-      is (CommandSubstitution | BacktickSubstitution | BraceCommandSubstitution) {
-      substituted = self.errexit_before(parent, child)
-      if substituted is None && !self.inherits_errexit {
-        substituted = Some(false)
+    if errexit is None && parent.kind is List {
+      let is_enabled = match self.ancestors[:i] {
+        [
+          ..,
+          {
+            kind: CommandSubstitution
+            | BacktickSubstitution
+            | BraceCommandSubstitution,
+            ..
+          } as substitution,
+        ] =>
+          match self.calls.lists.get(parent.start) {
+            None if !self.inheritance
+              .at_substitution(substitution)
+              .unwrap_or(inherits) => Some(false)
+            is_enabled => is_enabled
+          }
+        [.., { kind: FunctionDefinition, .. }, _] =>
+          self.calls.lists.get(parent.start)
+        _ => None
       }
+      errexit = is_enabled.map(is_enabled => {
+        if is_enabled {
+          Enabled
+        } else {
+          Disabled
+        }
+      })
     }
     child = parent
   }
-  substituted.unwrap_or(is_enabled)
-}
-
-///|
-/// `list` の `node` より前で、`set` が無条件に決める errexit の状態。
-fn Context::errexit_before(
-  self : Context,
-  list : @syntax.Node,
-  node : @syntax.Node,
-) -> Bool? {
-  let mut state = None
-  for child in list.children {
-    if child is Node(command) {
-      if physical_equal(command, node) {
-        break
-      }
-      if self.command_name(command) is Some("set") &&
-        !is_background(list, command) &&
-        errexit_option(argument_texts(self.source, command)) is Some(is_enabled) {
-        state = Some(is_enabled)
-      }
-    }
-  }
-  state
+  errexit
 }
 
 ///|
 /// `set` による errexit の変更を記録する。一度でも無効化されたら、以降は判断できないとみなす。
 fn Context::track_errexit(self : Context, node : @syntax.Node) -> Unit {
-  match errexit_option(argument_texts(self.source, node)) {
+  let option = errexit_option(argument_texts(self.source, node))
+  if option is Some(is_enabled) &&
+    self.ancestors.last() is Some({ kind: List, .. } as list) &&
+    !is_background(list, node) {
+    self.calls.lists[list.start] = is_enabled
+  }
+  match option {
     Some(false) => self.errexit = None
     Some(true) =>
       if self.errexit is Some(false) && self.ancestors.length() == 1 {
@@ -277,11 +507,15 @@ fn is_background(list : @syntax.Node, node : @syntax.Node) -> Bool {
 }
 
 ///|
+/// 制御構文の条件か本体。
+fn is_block(node : @syntax.Node) -> Bool {
+  node.kind is (List | DoGroup | BraceGroup)
+}
+
+///|
 /// `if`、`elif`、`while`、`until` の条件。後ろに本体が続く。
 fn is_condition(children : Array[@syntax.Element], list : @syntax.Node) -> Bool {
-  let lists = children.filter(child => {
-    child is Node({ kind: List | DoGroup | BraceGroup, .. })
-  })
+  let lists = children.filter(child => child is Node(child) && is_block(child))
   match lists.search_by(child => is_same(child, list)) {
     Some(i) => i % 2 == 0 && i + 1 < lists.length()
     None => false

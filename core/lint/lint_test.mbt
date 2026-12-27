@@ -273,6 +273,363 @@ test "SH005 unchecked-cd" {
 }
 
 ///|
+test "SH005 function calls without errexit" {
+  // 関数の `cd` は、errexit の効果がない場所から呼び出すと、失敗しても後続のコマンドに進む。
+  let definition = "set -e\nf() { cd a; b; }\n"
+  let fixed = ["cd a ?> set -e\nf() { cd a || return; b; }\n"]
+  let unguarded = [
+    "f || :", "f && c", "! f", "if f; then c; fi", "if c; then d; elif f; then e; fi",
+    "while f; do c; done", "until f; do c; done", "{ f; } || :", "(f) || :", "x=1 f || :",
+    "if c; then f; fi || :",
+    // 他の関数を通した呼び出し。
+     "g() { f; }\ng || :", "g() { f || :; }\ng", "g() { h; }\nh() { f; }\nif g; then c; fi",
+    "g() { f; g; }\ng || :",
+    // 1 つでも効果がない呼び出しがあればよい。
+     "f\nf || :", "set +e\nf",
+    // 引用符とエスケープは、呼び出す関数を変えない。
+     "\"f\" || :", "'f' || :", "\\f || :", "f\"\" || :", "g() { \"f\"; }\n\"g\" || :",
+  ]
+  let guarded = [
+    "", "f", "c || f", "c && f", "if c; then f; fi", "while c; do f; done", "(f)",
+    "f | c", "g() { f; }\ng", "g() { f; }\nh || :", "g() { g; f; }\ng", "c f || :",
+    "f\ng() { c; }\ng || :", "\"f\"", "\"c f\" || :",
+  ]
+  for dialect in ([Posix, Bash, Bats, Zsh] : Array[@syntax.Dialect]) {
+    for call in unguarded {
+      assert_eq(
+        check("SH005", definition + call, dialect~),
+        fixed.map(expected => expected + call),
+      )
+    }
+    for call in guarded {
+      assert_eq(check("SH005", definition + call, dialect~), [])
+    }
+    // `set -e` より前で定義した関数からの呼び出し。
+    assert_eq(check("SH005", "g() { f; }\n\{definition}g", dialect~), [])
+    // 後続のコマンドがないか、失敗を処理している。
+    for body in ["cd a", "cd a || return; b", "cd a && b", "cd /; b"] {
+      assert_eq(check("SH005", "set -e\nf() { \{body}; }\nf || :", dialect~), [])
+    }
+  }
+  // Bash のコマンド置換は errexit を引き継がない。
+  assert_eq(
+    check("SH005", definition + "x=$(f)"),
+    fixed.map(it => it + "x=$(f)"),
+  )
+  assert_eq(check("SH005", definition + "x=$(f)", dialect=Posix), [])
+  check_none("SH005", [
+    definition + "x=$(set -e; f)",
+    definition + "shopt -s inherit_errexit\nx=$(f)",
+  ])
+  // コマンド置換で解除された errexit は、関数の `set -e` で再び有効になる。条件の内側では効果がない。
+  let enabling = "f() { set -e; cd a; b; }\n"
+  let indirect = "g() { set -e; f; }\nf() { cd a; b; }\n"
+  check_none("SH005", [
+    "set -e\n\{enabling}x=$(f)",
+    "set -e\n\{enabling}g() { f; }\nx=$(g)",
+    "set -e\n\{indirect}x=$(g)",
+    "set -e\nf() (set -e; cd a; b)\nx=$(f)",
+    "\{enabling}f",
+  ])
+  for
+    source in [
+      "\{enabling}f || :",
+      "\{enabling}x=$(f) || :",
+      "\{enabling}x=$(f || :)",
+      "\{enabling}x=$(f)\nf || :",
+      "\{indirect}g || :",
+      "\{indirect}x=$(g)\ny=$(f)",
+      "f() { set -e & cd a; b; }\nx=$(f)",
+      "f() { c && set -e; cd a; b; }\nx=$(f)",
+      "f() { cd a; set -e; b; }\nx=$(f)",
+      "f() { set -e; x=$(cd a; b); }\ny=$(f)",
+      "x=$(set -e; f() { cd a; b; }; y=$(f))",
+    ] {
+    assert_eq(check("SH005", "set -e\n\{source}").length(), 1)
+  }
+  assert_eq(
+    check("SH005", "@test \"t\" {\n  run f\n}\n\{enabling}", dialect=Bats).length(),
+    1,
+  )
+  // 抑制コメントは、使用済みとして扱う。
+  let source = "set -e\nf() {\n  # shfex-ignore SH005\n  cd a\n  b\n}\nf || :"
+  assert_eq(run(source, code => code == "SH005").diagnostics.length(), 0)
+  // Bats の `run` は errexit を無効にする。
+  for command in ["run f", "run -1 f", "run ! f", "run --separate-stderr f x"] {
+    let test_case = "f() { cd a; b; }\n@test \"t\" {\n  \{command}\n}"
+    assert_eq(check("SH005", test_case, dialect=Bats).length(), 1)
+  }
+  for command in ["f", "run c f"] {
+    let test_case = "f() { cd a; b; }\n@test \"t\" {\n  \{command}\n}"
+    assert_eq(check("SH005", test_case, dialect=Bats), [])
+  }
+  // その場で実行する名前のない関数は、外側の一部になる。
+  assert_eq(
+    check("SH005", "set -e\nf() { () { cd a; b }; c }\nf || :", dialect=Zsh).length(),
+    1,
+  )
+}
+
+///|
+test "SH005 inherit_errexit in functions" {
+  let enable = "shopt -s inherit_errexit\n"
+  let disable = "shopt -u inherit_errexit\n"
+  // コマンド置換が errexit を引き継ぐかは、関数を呼び出すときの状態で決まる。
+  for
+    functions in [
+      "f() { cd a; b; }\ng() { x=$(f); }\n", "g() { x=$(cd a; b); }\n", "h() { x=$(cd a; b); }\ng() { h; }\n",
+      "g() { x=$(f); }\nf() { cd a; b; }\n",
+    ] {
+    for
+      source in [
+        "\{functions}g",
+        "\{enable}\{functions}\{disable}g",
+        "\{functions}g\n\{enable}g",
+        "\{functions}\{enable}g\n\{disable}g",
+        "\{functions}\{enable}g || :",
+        // 呼び出しが見つからない関数。
+        functions,
+      ] {
+      for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+        assert_eq(check("SH005", "set -e\n\{source}", dialect~).length(), 1)
+      }
+    }
+    for
+      source in [
+        "\{functions}\{enable}g",
+        "\{enable}\{functions}g",
+        "\{enable}\{functions}g\n\{disable}",
+        "\{enable}\{functions}",
+      ] {
+      for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+        assert_eq(check("SH005", "set -e\n\{source}", dialect~), [])
+      }
+    }
+    // 他の方言では、常に引き継ぐ。
+    for dialect in ([Posix, Zsh] : Array[@syntax.Dialect]) {
+      assert_eq(check("SH005", "set -e\n\{functions}g", dialect~), [])
+    }
+  }
+  // 関数の中での変更は、その関数の以降のコマンドと、そこから呼び出す関数に影響する。
+  check_none("SH005", [
+    "set -e\nf() { shopt -s inherit_errexit; x=$(cd a; b); }\nf", "set -e\ng() { x=$(cd a; b); }\nf() { shopt -s inherit_errexit; g; }\nf",
+  ])
+  for
+    source in [
+      "f() { shopt -u inherit_errexit; x=$(cd a; b); }\nf", "g() { x=$(cd a; b); }\nf() { shopt -u inherit_errexit; g; }\nf",
+      "f() { if c; then shopt -s inherit_errexit; fi; x=$(cd a; b); }\nshopt -u inherit_errexit\nf",
+    ] {
+    assert_eq(check("SH005", "set -e\n\{enable}\{source}").length(), 1)
+  }
+}
+
+///|
+/// `inherit_errexit` を関数で変更した後の、コマンド置換の中の `cd`。
+test "SH005 inherit_errexit changed by functions" {
+  let functions = "enable() { shopt -s inherit_errexit; }\ndisable() { shopt -u inherit_errexit; }\n"
+  let substitution = "x=$(cd a; b)"
+  let reports = (is_enabled, source) => {
+    let initial = if is_enabled { "shopt -s inherit_errexit\n" } else { "" }
+    let counts = ([Bash, Bats] : Array[@syntax.Dialect]).map(dialect => {
+      check("SH005", "set -e\n\{functions}\{initial}\{source}", dialect~).length()
+    })
+    assert_eq(counts[0], counts[1])
+    counts[0]
+  }
+  // 必ず有効になる。
+  for
+    source in [
+      "enable", "\"enable\"", "enable || :", "enable && :", "! enable", "{ enable; }",
+      "wrap() { enable; }\nwrap", "a() { wrap; }\nwrap() { enable; }\na", "wrap() { disable; enable; }\nwrap",
+      "if enable; then :; fi", "if a; then enable; else enable; fi", "while enable; do a; done",
+      "f() { enable; return; }\nf", "f() { (return); enable; }\nf", "f() { if a; then enable; else f; fi; }\nf",
+      "f() { g() { :; }; g; enable; }\nf", ": ${ enable; }", "shopt -s inherit_errexit || :",
+    ] {
+    assert_eq(reports(false, "\{source}\n\{substitution}"), 0)
+  }
+  // 有効になるとは限らない。
+  for
+    source in [
+      "", "(enable)", "enable & wait", "a | enable", "enable | a", "a && enable",
+      "if a; then enable; fi", "if a; then enable; elif b; then enable; fi", "if a; then enable; else b; fi",
+      "for i in a; do enable; done", "while a; do enable; done", "case a in b) enable ;; esac",
+      "f() { return; enable; }\nf", "f() { a || return; enable; }\nf", "f() (enable)\nf",
+      "y=$(enable)", "enable; disable", "f() { enable; }\nf() { a; }\nf", "@test \"t\" { enable; }",
+    ] {
+    // `@test` は、Bash では構文エラーになる。
+    let source = "set -e\n\{functions}\{source}\n\{substitution}"
+    assert_eq(check("SH005", source, dialect=Bats).length(), 1)
+  }
+  // 無効になりうる。
+  for
+    source in [
+      "disable", "disable || :", "a && disable", "wrap() { disable; }\nwrap", "if a; then disable; fi",
+      "while disable; do a; done", "for i in a; do disable; break; enable; done",
+      "for i in a; do disable; continue; enable; done", "f() { disable; return; enable; }\nf",
+      "f() { while a; do disable; return; done; enable; }\nf", "f() { if a; then disable; else f; fi; }\nf",
+      "case a in a) disable ;& b) : ;; esac",
+    ] {
+    assert_eq(reports(true, "\{source}\n\{substitution}"), 1)
+  }
+  // 有効なまま変わらない。
+  for
+    source in [
+      "", "(disable)", "disable & wait", "disable | a", "y=$(disable)", "f() { disable; }",
+      "f() { if a; then f; fi; }\nf", "a() { b; }\nb() { a; }\na", "case a in a) disable; enable ;; esac",
+    ] {
+    assert_eq(reports(true, "\{source}\n\{substitution}"), 0)
+  }
+  // 定義済みとは限らない関数は、有効にするとはみなさない。
+  let definition = "true() { shopt -s inherit_errexit; }"
+  for
+    source in [
+      "true\n\{definition}",
+      "if a; then \{definition}; fi\ntrue",
+      "(\{definition})\ntrue",
+      "a && { \{definition}; }\ntrue",
+      "while a; do \{definition}; done\ntrue",
+      "case a in a) \{definition} ;; esac\ntrue",
+      "if a; then \{definition}; else b; fi\ntrue",
+      "\{definition} &\ntrue",
+    ] {
+    assert_eq(reports(false, "\{source}\n\{substitution}"), 1)
+    assert_eq(reports(true, "\{source}\n\{substitution}"), 0)
+  }
+  for
+    source in [
+      "\{definition}\ntrue",
+      "{ \{definition}; }\ntrue",
+      "if a; then \{definition}; true; else \{definition}; true; fi",
+      "if a; then \{definition}; else \{definition}; fi\ntrue",
+      "f() { true; }\n\{definition}\nf",
+      "true\n\{definition}\ntrue",
+    ] {
+    assert_eq(reports(false, "\{source}\n\{substitution}"), 0)
+  }
+  // 関数の中からの呼び出しも、関数を呼び出した時点で定義済みとは限らない。
+  let install = "install() { \{definition}; }"
+  for
+    source in [
+      "f() { true; }\nf\n\{definition}",
+      "f() { true; }\ng() { f; }\ng\n\{definition}",
+      "f() { if a; then f; else true; fi; }\nf\n\{definition}",
+      "f() { true; }\nif a; then \{definition}; fi\nf",
+      "\{install}\ntrue\ninstall",
+      "\{install}\n(install)\ntrue",
+      "\{install}\ninstall &\ntrue",
+      "\{install}\ny=$(install)\ntrue",
+      "\{install}\nif a; then install; fi\ntrue",
+      "\{install}\na && install\ntrue",
+      "install() { return; \{definition}; }\ninstall\ntrue",
+      "install() { a || return; \{definition}; }\ninstall\ntrue",
+      "install() { if a; then \{definition}; fi; }\ninstall\ntrue",
+      "install() { while a; do break; \{definition}; done; }\ninstall\ntrue",
+      "install() (\{definition})\ninstall\ntrue",
+      "\{install}\ninstall() { a; }\ninstall\ntrue",
+      "if a; then \{install}; fi\ninstall\ntrue",
+    ] {
+    assert_eq(reports(false, "\{source}\n\{substitution}"), 1)
+    assert_eq(reports(true, "\{source}\n\{substitution}"), 0)
+  }
+  for
+    source in [
+      "\{install}\ninstall\ntrue",
+      "\{install}\nf() { install; }\nf\ntrue",
+      "\{install}\nf() { true; }\ninstall\nf",
+      "\{install}\nf() { install; true; }\nf",
+      "\{install}\nif a; then install; else \{definition}; fi\ntrue",
+      "install() { if a; then \{definition}; return; fi; \{definition}; }\ninstall\ntrue",
+      "install() { if a; then install; else \{definition}; fi; }\ninstall\ntrue",
+      "outer() { \{install}; }\nouter\ninstall\ntrue",
+    ] {
+    assert_eq(reports(false, "\{source}\n\{substitution}"), 0)
+  }
+  // 同じ関数でも、呼び出すときに定義済みの関数によって影響が変わる。
+  let first = "f() { true; }\nf\nx=$(cd a; b)"
+  let second = "\{definition}\nf\ny=$(cd c; d)"
+  assert_eq(reports(false, first), 1)
+  assert_eq(reports(false, "\{first}\n\{second}"), 1)
+  assert_eq(check("SH005", "set -e\n\{first}\n\{second}"), [
+    "cd a ?> set -e\n\{first.replace(old="cd a", new="cd a || exit")}\n\{second}",
+  ])
+  // `@test` は、すべての関数を定義した後に実行する。
+  assert_eq(
+    check(
+      "SH005",
+      "@test \"t\" {\n  true\n  \{substitution}\n}\n\{definition}",
+      dialect=Bats,
+    ),
+    [],
+  )
+  // 定義の組み合わせが指数関数的に増えても、解析が終わる。
+  let chain = StringBuilder()
+  for i in 0..<40 {
+    chain.write_string(
+      "f\{i}() { if a; then d\{i}() { enable; }; f\{i + 1}; else f\{i + 1}; fi; d\{i}; }\n",
+    )
+  }
+  chain.write_string("f40() { true; }\nf0\n")
+  assert_eq(reports(false, "\{chain}\{definition}\n\{substitution}"), 1)
+  // 定義と呼び出しが交互に並んでも、関数の数の 3 乗に比例する時間はかからない。
+  let interleaved = StringBuilder()
+  for i in 0..<500 {
+    let previous = if i == 0 { ":" } else { "f\{i - 1}" }
+    interleaved.write_string("f\{i}() { \{previous}; enable; }\nf\{i}\n")
+  }
+  assert_eq(reports(false, "\{interleaved}\{substitution}"), 0)
+  // 相互に再帰する関数の影響は、定義の順序によらない。
+  for
+    source in [
+      "f() { if a; then g; fi; }\ng() { if a; then f; else disable; fi; }", "g() { if a; then f; else disable; fi; }\nf() { if a; then g; fi; }",
+    ] {
+    for call in ["f", "g"] {
+      assert_eq(reports(true, "\{source}\n\{call}\n\{substitution}"), 1)
+    }
+  }
+  // 引数は、関数の実行より先に展開する。
+  assert_eq(reports(false, "enable \"$(cd a; b)\""), 1)
+  assert_eq(reports(true, "disable \"$(cd a; b)\""), 0)
+  // 本体での変更は、次の繰り返しに影響する。
+  assert_eq(reports(true, "for i in a; do x=$(cd a; b); disable; done"), 1)
+  // 入れ子のループは、段数に比例する時間で解析する。指数関数的に増えると、テストが終わらない。
+  for
+    inner, expected in {
+      "x=$(cd a; b)": 0,
+      "disable; x=$(cd a; b)": 1,
+      "x=$(cd a; b); disable; continue": 0,
+    } {
+    let mut source = inner
+    for _ in 0..<60 {
+      source = "while a; do\nenable\n\{source}\ndisable\ndone"
+    }
+    assert_eq(reports(true, source), expected)
+  }
+  // 同じループに、異なる状態で入る。
+  assert_eq(
+    reports(
+      true, "for i in a; do for j in a; do x=$(cd a; b); done; disable; done",
+    ),
+    1,
+  )
+  // 内側のループの `return` は、2 回目の走査でも外側に伝わる。
+  assert_eq(
+    reports(
+      true, "f() { for i in a; do enable; for j in a; do disable; return; done; enable; done; enable; }\nf\nx=$(cd a; b)",
+    ),
+    1,
+  )
+  // 関数の本体は、呼び出したときの状態に従う。
+  for body in ["f() { x=$(cd a; b); }", "f() { x=$(g); }\ng() { cd a; b; }"] {
+    assert_eq(reports(false, "\{body}\nenable\nf"), 0)
+    assert_eq(reports(true, "\{body}\ndisable\nf"), 1)
+  }
+  // コマンド置換が errexit を引き継ぐかは、置換を始めるときに決まる。
+  assert_eq(reports(true, "x=$(disable; cd a; b)"), 0)
+  assert_eq(reports(false, "x=$(enable; cd a; b)"), 1)
+  assert_eq(reports(true, "x=$(disable; y=$(cd a; b))"), 1)
+}
+
+///|
 test "SH006 read-without-r" {
   check_all("SH006", {
     "read a": ["read ?> read -r a"],
