@@ -251,3 +251,12 @@ test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes keep
   if (!result.ok) throw new Error("the source is invalid");
   expect(execute(shell, result.output).stdout).toBe("<one two>\n<three>\n<one two>\n<three>\n");
 });
+
+// `${ ...; }` は Bash 5.3 で加わった。
+test.runIf(availableShells.includes("bash") && execute("bash", "echo ${ echo a; }\n").status === 0)("unsafe fixes quote substitutions in the current shell in bash", () => {
+  const source = "printf '<%s>\\n' ${ echo \"a  b\"; } x${| REPLY='c  d'; } ${\necho '*' # it's\n}\n";
+  const result = engine.fix(source, { dialect: "bash", unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.appliedCount).toBe(3);
+  expect(execute("bash", result.output).stdout).toBe("<a  b>\n<xc  d>\n<*>\n");
+});

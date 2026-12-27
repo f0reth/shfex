@@ -104,7 +104,7 @@ fn Context::takes_list(self : Context, node : @syntax.Node) -> Bool {
 }
 
 ///|
-/// SH002
+/// SH002。Zsh は、`${ ...; }` と `${| ...; }` の結果を分割しない。
 fn unquoted_command_substitution(
   context : Context,
   node : @syntax.Node,
@@ -116,16 +116,25 @@ fn unquoted_command_substitution(
       continue
     }
     for part in parts {
-      if part is Command(@ast.Substitution({ start, end, .. })) {
-        context.report(
-          "SH002",
-          Warning,
-          start,
-          end,
-          "the result of `$(...)` is unquoted and undergoes word splitting and globbing",
-          fixes=[quote("Quote the command substitution", start, end)],
-        )
+      let (substitution, form) = match part {
+        Command(substitution) => (substitution, "$(...)")
+        BraceCommand(substitution) if !(context.options.dialect is Zsh) =>
+          if substitution.is_reply() {
+            (substitution, "${| ...; }")
+          } else {
+            (substitution, "${ ...; }")
+          }
+        _ => continue
       }
+      let { start, end, .. } = substitution.0
+      context.report(
+        "SH002",
+        Warning,
+        start,
+        end,
+        "the result of `\{form}` is unquoted and undergoes word splitting and globbing",
+        fixes=[quote("Quote the command substitution", start, end)],
+      )
     }
   }
 }

@@ -239,6 +239,42 @@ test "SH002 unquoted-command-substitution" {
     "rm \"$(a)\"", "a=$(b)", "export a=$(b)", "[[ $(a) == b ]]", "for x in $(a); do b; done",
     "$(a) b", "[ $(a) -gt 1 ]", "exit $(a)", "echo '$(a)' # $(b)", "a <<A\n$(b)\nA",
   ])
+  // Bash 5.3 の、現在のシェルで実行するコマンド置換。
+  for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+    check_all(
+      "SH002",
+      {
+        "set -- ${ echo \"a b\"; }": [
+          "${ echo \"a b\"; } ?> set -- \"${ echo \"a b\"; }\"",
+        ],
+        "rm ${| REPLY=\"a b\"; }": [
+          "${| REPLY=\"a b\"; } ?> rm \"${| REPLY=\"a b\"; }\"",
+        ],
+        "rm x${\na\n}y": ["${\na\n} ?> rm x\"${\na\n}\"y"],
+        "a=(${ b; })": ["${ b; } ?> a=(\"${ b; }\")"],
+        "a \"${ rm ${ b; }; }\"": ["${ b; } ?> a \"${ rm \"${ b; }\"; }\""],
+      },
+      dialect~,
+    )
+    check_none(
+      "SH002",
+      [
+        "rm \"${ a; }\" \"${| a; }\"", "a=${ b; }", "export a=${| b; }", "[[ ${ a; } == b ]]",
+        "for x in ${ a; }; do b; done", "${ a; } b", "[ ${ a; } -gt 1 ]", "exit ${ a; }",
+        "a <<A\n${ b; }\nA",
+      ],
+      dialect~,
+    )
+  }
+  let messages = run("a $(b) ${ b; } ${| b; }", code => code == "SH002").diagnostics.map(diagnostic => {
+      diagnostic.message
+    },
+  )
+  assert_eq(messages, [
+    "the result of `$(...)` is unquoted and undergoes word splitting and globbing",
+    "the result of `${ ...; }` is unquoted and undergoes word splitting and globbing",
+    "the result of `${| ...; }` is unquoted and undergoes word splitting and globbing",
+  ])
 }
 
 ///|
@@ -903,6 +939,27 @@ test "SH007 for-in-ls" {
     "for x in *.c; do a; done", "for x in $(a ls); do a; done", "for x; do ls; done",
     "a $(ls)",
   ])
+  for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+    check_all(
+      "SH007",
+      {
+        "for x in ${ ls; }; do a; done": ["${ ls; }"],
+        "for x in ${\nls *.c | grep a\n}; do a; done": [
+          "${\nls *.c | grep a\n}",
+        ],
+        "select x in ${ ls; }; do a; done": ["${ ls; }"],
+      },
+      dialect~,
+    )
+    // `${| ...; }` は、`ls` の出力ではなく `REPLY` の値になる。
+    check_none(
+      "SH007",
+      [
+        "for x in ${| ls; }; do a; done", "for x in ${ a ls; }; do b; done", "a ${ ls; }",
+      ],
+      dialect~,
+    )
+  }
 }
 
 ///|
@@ -1737,6 +1794,8 @@ test "Zsh" {
     code, cases in {
       "SH002": {
         "a $(b)": ["$(b) ?> a \"$(b)\""],
+        // Zsh 5.10 の `${ ...; }` の結果は、`$(...)` と違って分割されない。
+        "a ${ b; } ${| b; }": [],
         "a=($(b))": [],
         "a=($(b)c)": ["$(b) ?> a=(\"$(b)\"c)"],
         "a=(b $(c))": ["$(c) ?> a=(b \"$(c)\")"],
@@ -1761,6 +1820,10 @@ test "Zsh" {
         "read -q": [],
         "read -k1 a": [],
         "read -rs \"a?b\"": [],
+      },
+      "SH007": {
+        "for x in $(ls); do a; done": ["$(ls)"],
+        "for x in ${ ls; }; do a; done": [],
       },
       "SH009": {
         "[ a == b ]": ["== => [ a = b ]"],

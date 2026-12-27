@@ -826,3 +826,9 @@ pub fn ParameterExpansion::word(self : ParameterExpansion) -> Word? {
 pub fn Substitution::body(self : Substitution) -> List {
   first_list(self.0)
 }
+
+///|
+/// 出力ではなく `REPLY` の値になる `${| ...; }`。
+pub fn Substitution::is_reply(self : Substitution) -> Bool {
+  self.0.children.get(1) is Some(Token({ kind: ParameterOperator, .. }))
+}

@@ -7,8 +7,14 @@ fn for_in_ls(context : Context, node : @syntax.Node) -> Unit {
   }
   for word in words {
     for part in word.parts() {
-      guard part is (Command(substitution) | Backtick(substitution)) &&
-        substitution.body().statements() is [{ command, .. }, ..] else {
+      let substitution = match part {
+        Command(substitution) | Backtick(substitution) => substitution
+        // `${| ls; }` は `ls` の出力ではなく `REPLY` の値になる。Zsh は `${ ls; }` の結果を分割しない。
+        BraceCommand(substitution) if !substitution.is_reply() &&
+          !(context.options.dialect is Zsh) => substitution
+        _ => continue
+      }
+      guard substitution.body().statements() is [{ command, .. }, ..] else {
         continue
       }
       let command = match command {

@@ -259,8 +259,7 @@ fn Collector::visit(
     }
     BraceCommandSubstitution => {
       self.children(node, scope)
-      if node.children.get(1) is Some(Token({ kind: ParameterOperator, .. })) {
-        // `${| cmd; }` は、`REPLY` の値になる。
+      if @ast.Substitution(node).is_reply() {
         self.add(scope, Mention, "REPLY", node.start, node.end)
       }
     }

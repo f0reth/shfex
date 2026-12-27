@@ -91,7 +91,7 @@ Files given as arguments are always processed, unless `--force-exclude` is set.
 
 `*.bats` files are Bats. The dialect of other files comes from `# shellcheck shell=...` or the shebang, then from names such as `*.zsh` and `.zshrc`, and defaults to Bash.
 
-In Zsh, SH001, SH003, SH018 and SH019 report nothing: variables are not split, the last command of a pipeline runs in the current shell, and `local` works outside functions. SH002 allows the splitting that builds a list, as in `a=($(cmd))` and `compadd $(cmd)`. The default options of Zsh are assumed, whatever `setopt` and `emulate` say.
+In Zsh, SH001, SH003, SH018 and SH019 report nothing: variables are not split, the last command of a pipeline runs in the current shell, and `local` works outside functions. SH002 allows the splitting that builds a list, as in `a=($(cmd))` and `compadd $(cmd)`. SH002 and SH007 ignore `${ cmd; }`, which Zsh does not split. The default options of Zsh are assumed, whatever `setopt` and `emulate` say.
 
 SH016 and SH017 follow `source` and `.`, relative to the directory of the script. A leading expansion, as in `"$DIR/lib.sh"`, is taken as that directory; write `# shellcheck source=path/to/lib.sh` before the command if it is not. These rules report nothing if a sourced file cannot be found, or if the script uses `eval` or other constructs that make variables unpredictable. Names in capitals are assumed to come from the environment, and startup files, Zsh files without a shebang, `*.plugin.zsh`, `*.zsh-theme`, and files that only contain definitions to be sourced by others.
 

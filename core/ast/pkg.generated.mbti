@@ -142,6 +142,7 @@ pub(all) struct Statement {
 
 pub(all) struct Substitution(@syntax.Node)
 pub fn Substitution::body(Self) -> List
+pub fn Substitution::is_reply(Self) -> Bool
 
 pub(all) struct TestDefinition(@syntax.Node)
 pub fn TestDefinition::body(Self) -> Command?
