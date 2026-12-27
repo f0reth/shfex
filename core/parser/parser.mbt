@@ -66,11 +66,12 @@ priv struct Shared {
   errors : Array[SyntaxError]
   extensions : Array[BashExtension]
   heredocs : Map[Int32, @syntax.Node]
-  /// `((` と `$((` の位置ごとの、算術式かどうかの判定結果。読み直しを繰り返さないために使う。
-  arithmetic : Map[Int32, Bool]
+  /// `((` と `$((` の位置と、読む範囲の終わりごとの、算術式かどうかの判定結果。
+  /// 読み直しを繰り返さないために使う。
+  arithmetic : Map[(Int32, Int32), Bool]
   /// 算術式ではないかもしれないまま読んでいる `((` と `$((` の入れ子の深さ。
   mut attempts : Int32
-  /// 算術式の読み直しと添字の先読みに使える残りの文字数。不正な入力で時間が 2 乗に増えるのを防ぐ。
+  /// 算術式と引用符の読み直し、添字の先読みに使える残りの文字数。不正な入力で時間が 2 乗に増えるのを防ぐ。
   mut retry_budget : Int32
   mut depth : Int32
   /// 終端が見つからなかった heredoc の探索条件と、探索を始めた位置。
@@ -97,6 +98,8 @@ priv struct Parser {
   mut pending_start : Int32
   /// 二重引用符または heredoc の内側。
   mut quoted : Bool
+  /// heredoc の本文の内側。間に二重引用符があってもよいが、コマンド置換の内側は含まない。
+  mut in_heredoc : Bool
   /// `$(...)` の内側。
   mut substituted : Bool
   /// `${ ...; }` の内側。間に `$(...)` があってもよい。コマンドの先頭の `}` は、直後に文字が
@@ -160,6 +163,7 @@ fn Parser::new(
     pending: [],
     pending_start: 0,
     quoted: false,
+    in_heredoc: false,
     substituted: false,
     braced: false,
   }

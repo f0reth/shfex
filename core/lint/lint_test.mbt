@@ -1028,6 +1028,88 @@ test "SH012 masked-exit-status" {
     "export x=\"b$(a)\" y=`c` z": ["x=\"b$(a)\"", "y=`c`"],
     "declare -r x=$(a)": ["x=$(a)"],
   })
+  // 展開の内側での失敗も隠れる。
+  for dialect in ([Posix, Bash, Bats, Zsh] : Array[@syntax.Dialect]) {
+    for
+      value in [
+        "${y:-$(a)}", "${y-`a`}", "${y:=$(a)}", "${y:+$(a)}", "\"${y:-$(a)}\"", "${y:-\"b$(a)\"}",
+        "${y:-${z:-$(a)}}", "${y#$(a)}", "${y:?b}$(a)", "$((1 + $(a)))", "${y:-$((1 + $(a)))}",
+      ] {
+      let source = "export x=\{value}"
+      assert_eq(check("SH012", source, dialect~), ["x=\{value}"], msg=source)
+    }
+    for
+      value in [
+        "${y:-b}", "${y:-$z}", "${y:-'$(a)'}", "${y:-\\$(a\\)}", "$((y + 1))",
+        // 代替値を評価すると、シェルが終了する。
+         "${y:?$(a)}", "${y?`a`}", "\"${y:\\\n?$(a)}\"",
+      ] {
+      let source = "export x=\{value}"
+      assert_eq(check("SH012", source, dialect~), [], msg=source)
+    }
+  }
+  check_all("SH012", {
+    "local x=${y[$(a)]}": ["x=${y[$(a)]}"],
+    "local x=${y[$(a)]:?b}": ["x=${y[$(a)]:?b}"],
+    "local x=${y/$(a)/b}": ["x=${y/$(a)/b}"],
+    "local x=${y/b/$(a)}": ["x=${y/b/$(a)}"],
+    "local x=${y:$(a)}": ["x=${y:$(a)}"],
+    "local x=${y:-${ a; }}": ["x=${y:-${ a; }}"],
+  })
+  // 二重引用符の内側の代替値では、`'` は文字になり、内側も展開される。
+  for dialect in ([Posix, Bash, Bats, Zsh] : Array[@syntax.Dialect]) {
+    for
+      value in [
+        "\"${y:-'$(a)'}\"", "\"${y='b`a`'}\"", "\"b${y:+${z-'$(a)'}}\"", "\"${y:-'${z:-'$(a)'}'}\"",
+      ] {
+      let source = "export x=\{value}"
+      assert_eq(check("SH012", source, dialect~), ["x=\{value}"], msg=source)
+    }
+    let source = "export x=\"${y:-'\\$(a)'}\""
+    assert_eq(check("SH012", source, dialect~), [], msg=source)
+  }
+  // Bash では、`'...'` の終わりをまたぐ展開も実行される。
+  for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+    for
+      value in [
+        "\"${y:-'$(a 'b'; c)'}\"", "\"${y:-'`a 'b'; c`'}\"", "\"${y:-'$((1 + $(a '2'; b)))'}\"",
+        "\"${y:-'${z:-$(a 'b')}'}\"", "\"${y:-'$z' '}' '$(a 'b' \"c\")' \"d\" 'e'}\"",
+        "\"${y:-$'\\t' '$(a 'b')'}\"", "\"${y:-'$(a '\"}\"')'}\"",
+      ] {
+      let source = "export x=\{value}"
+      assert_eq(check("SH012", source, dialect~), ["x=\{value}"], msg=source)
+    }
+  }
+  check_none("SH012", [
+    "export x=\"${y:-'${z:-'b'}'}\"", "export x=\"${y:-'$(a 'b'}\"", "export x=\"${y#'$(a 'b')'}\"",
+  ])
+  // Bash の `$'...'` は、エスケープを復元してから展開される。
+  check_all("SH012", {
+    "export x=\"${y:-$'$(a)'}\"": ["x=\"${y:-$'$(a)'}\""],
+    "export x=\"${y:-$'\\t$(a \\'b\\')\\n'}\"": [
+      "x=\"${y:-$'\\t$(a \\'b\\')\\n'}\"",
+    ],
+    "export x=\"${y:-$'\\\\\\$(a)'}\"": ["x=\"${y:-$'\\\\\\$(a)'}\""],
+  })
+  check_none("SH012", [
+    "export x=${y:-$'$(a)'}", "export x=\"${y#$'$(a)'}\"", "export x=\"${y:-$'\\$(a)'}\"",
+    "export x=\"${y:-$'\\\\$(a)'}\"",
+  ])
+  // 番号で表した `$` は後ろの `$(` と結合するため、展開として読まない。
+  check_none("SH004", [
+    "export x=\"${y:-$'\\44`a`'}\"", "export x=\"${y:-$'\\444`a`'}\"", "export x=\"${y:-$'\\x24`a`'}\"",
+    "export x=\"${y:-$'\\x{24}`a`'}\"", "export x=\"${y:-$'\\x{124`a`'}\"", "export x=\"${y:-$'\\u0024`a`'}\"",
+  ])
+  // heredoc の本文では、`$` と `'...'` になる。
+  check_all("SH004", {
+    "cat <<A\n${y:-$'\\\\`a`'}\nA\n": ["`a` => cat <<A\n${y:-$'\\\\$(a)'}\nA\n"],
+  })
+  // Bash のパターンの中では、代替値の `'` も引用符になる。
+  check_none("SH012", [
+    "export x=\"${y#'$(a)'}\"", "export x=\"${y#${z:-'$(a)'}}\"",
+  ])
+  // プロセス置換の終了コードは、分けて代入しても得られない。
+  check_none("SH012", ["local x=<(a)", "local x=${y:-<(a $(b))}"])
   check_none("SH012", [
     "x=$(a)", "local x=$a", "local x; x=$(a)", "export x='$(a)'", "a x=$(b)",
   ])
@@ -1830,7 +1912,14 @@ test "Zsh" {
         "[[ a == b ]]": [],
         "[ a \"==\" b ]": [],
       },
-      "SH012": { "integer a=$(b)": ["a=$(b)"], "local a=$b": [] },
+      "SH012": {
+        "integer a=$(b)": ["a=$(b)"],
+        "local a=$b": [],
+        "local a=${$(b)}": ["a=${$(b)}"],
+        "local a=${${c:-$(b)}%d}": ["a=${${c:-$(b)}%d}"],
+        "local a=$c[$(b)]": ["a=$c[$(b)]"],
+        "local a==(b)": [],
+      },
       "SH013": {
         "rm -rf $a/*": ["$a/*"],
         "rm -rf $1/*": ["$1/* ?> rm -rf \"${1:?}\"/*"],

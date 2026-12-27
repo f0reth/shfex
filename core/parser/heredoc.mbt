@@ -43,35 +43,11 @@ fn decode_ansi(text : StringView) -> String {
     output.write_string_utf8(text[offset:end])
     guard end < text.length() else { break }
     let escape = end + 1
-    let decoded = match text[escape] {
-      '0'..<='7' => number(text, escape, 8, 3)
-      'x' => number(text, escape + 1, 16, 2)
-      'u' => number(text, escape + 1, 16, 4)
-      'U' => number(text, escape + 1, 16, 8)
-      'c' if escape + 1 < text.length() => {
-        let char = text[escape + 1].to_int()
-        // `\c\\` は、2 つの `\` で 1 つの文字を表す。
-        let length = if char == '\\' { 3 } else { 2 }
-        Some((if char == '?' { 0x7F } else { char & 0x1F }, escape + length))
-      }
-      'a' => Some((0x07, escape + 1))
-      'b' => Some((0x08, escape + 1))
-      't' => Some((0x09, escape + 1))
-      'n' => Some((0x0A, escape + 1))
-      'v' => Some((0x0B, escape + 1))
-      'f' => Some((0x0C, escape + 1))
-      'r' => Some((0x0D, escape + 1))
-      'e' | 'E' => Some((0x1B, escape + 1))
-      '\\' | '\'' | '"' | '?' => Some((text[escape].to_int(), escape + 1))
-      _ => None
-    }
-    match decoded {
+    match ansi_escape(text, escape) {
       Some((value, next)) => {
-        let is_char = text[escape] is ('u' | 'U')
-        let value = if is_char { value } else { value & 0xFF }
         // シェルの文字列は NUL で終わる。
         guard value != 0 else { break }
-        if is_char {
+        if text[escape] is ('u' | 'U') {
           output.write_char_utf8(value.to_char().unwrap_or('\u{FFFD}'))
         } else {
           output.write_byte(value.to_byte())
@@ -86,6 +62,49 @@ fn decode_ansi(text : StringView) -> String {
     }
   }
   @utf8.decode_lossy(output.to_bytes())
+}
+
+///|
+/// `$'...'` の内側で、`\` に続く `offset` からのエスケープが表す値と、その終わり。
+/// エスケープでなければ None。`\x` と 8 進数は、下位 8 ビットだけが使われる。
+fn ansi_escape(text : StringView, offset : Int32) -> (Int32, Int32)? {
+  guard offset < text.length() else { return None }
+  match text[offset] {
+    '0'..<='7' => {
+      guard number(text, offset, 8, 3) is Some((value, end)) else {
+        return None
+      }
+      Some((value & 0xFF, end))
+    }
+    // `\x{24}` の桁数に上限はなく、`}` は省ける。
+    'x' if offset + 1 < text.length() && text[offset + 1] == '{' => {
+      let start = offset + 2
+      let (value, end) = number(text, start, 16, text.length()).unwrap_or(
+        (0, start),
+      )
+      let is_closed = end < text.length() && text[end] == '}'
+      Some((value & 0xFF, if is_closed { end + 1 } else { end }))
+    }
+    'x' => number(text, offset + 1, 16, 2)
+    'u' => number(text, offset + 1, 16, 4)
+    'U' => number(text, offset + 1, 16, 8)
+    'c' if offset + 1 < text.length() => {
+      let char = text[offset + 1].to_int()
+      // `\c\\` は、2 つの `\` で 1 つの文字を表す。
+      let length = if char == '\\' { 3 } else { 2 }
+      Some((if char == '?' { 0x7F } else { char & 0x1F }, offset + length))
+    }
+    'a' => Some((0x07, offset + 1))
+    'b' => Some((0x08, offset + 1))
+    't' => Some((0x09, offset + 1))
+    'n' => Some((0x0A, offset + 1))
+    'v' => Some((0x0B, offset + 1))
+    'f' => Some((0x0C, offset + 1))
+    'r' => Some((0x0D, offset + 1))
+    'e' | 'E' => Some((0x1B, offset + 1))
+    '\\' | '\'' | '"' | '?' => Some((text[offset].to_int(), offset + 1))
+    _ => None
+  }
 }
 
 ///|
@@ -126,7 +145,7 @@ fn Parser::heredoc_body(self : Parser, heredoc : PendingHeredoc) -> Unit {
     if heredoc.quoted {
       self.push(Literal, line)
     } else {
-      self.heredoc_text(line)
+      self.expanded_text(line)
     }
   }
   if terminator is Some(end) {
@@ -260,20 +279,27 @@ fn Parser::heredoc_end(
 }
 
 ///|
-/// `end` までの、展開を含む本文。
-fn Parser::heredoc_text(self : Parser, end : Int32) -> Unit {
+/// `end` までの、展開を含むデータ。heredoc の本文など、引用符が文字になる部分に使う。
+fn Parser::expanded_text(self : Parser, end : Int32) -> Unit {
   let inner = Parser::new(
     { ..self.lexer, limit: end, },
     self.origin,
     self.shared,
     self.offset,
   )
-  inner.quoted = true
-  let truncated = self.shared.truncated
-  while !(inner.peek(Heredoc).kind is Eof) {
-    inner.part(inner.peek(Heredoc))
-  }
-  inner.flush()
-  self.shared.truncated = truncated
+  inner.in_heredoc = true
+  inner.expanded_rest()
   self.offset = end
+}
+
+///|
+/// 範囲の終わりまでの、展開を含むデータ。
+fn Parser::expanded_rest(self : Parser) -> Unit {
+  self.quoted = true
+  let truncated = self.shared.truncated
+  while !(self.peek(Heredoc).kind is Eof) {
+    self.part(self.peek(Heredoc))
+  }
+  self.flush()
+  self.shared.truncated = truncated
 }

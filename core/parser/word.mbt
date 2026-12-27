@@ -145,9 +145,10 @@ fn Parser::substitution(
   let start = self.at(self.offset)
   self.push(open, end)
   let opener = self.last_token()
-  let { pending_start, quoted, substituted, braced, .. } = self
+  let { pending_start, quoted, in_heredoc, substituted, braced, .. } = self
   self.pending_start = self.pending.length()
   self.quoted = false
+  self.in_heredoc = false
   self.substituted = true
   self.braced = braced || open is BraceCommandOpen
   let kind : @syntax.NodeKind = if open is BraceCommandOpen {
@@ -172,6 +173,7 @@ fn Parser::substitution(
   // 閉じ括弧までに改行がなければ、heredoc の本文は外側の改行の後にある。
   self.pending_start = pending_start
   self.quoted = quoted
+  self.in_heredoc = in_heredoc
   self.substituted = substituted
   self.braced = braced
   ignore(self.wrap(checkpoint, kind))
@@ -262,7 +264,7 @@ fn Parser::unescaped_backtick(self : Parser, close : Int32) -> Parser {
 fn Parser::arithmetic(self : Parser, open : Int32) -> Bool {
   let shared = self.shared
   let start = self.offset
-  let key = self.at(start)
+  let key = (self.at(start), self.at(self.lexer.limit))
   let decision = shared.arithmetic.get(key)
   if decision is Some(false) || shared.retry_budget < 0 {
     return false
@@ -465,7 +467,9 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
     }
   }
   let name = self.lexer.parameter_name_end(self.offset)
+  let quoted = self.quoted
   let mut literal_quotes = false
+  let mut expanded_quotes = false
   let mut literal_process = false
   if name > self.offset {
     self.push(Name, name)
@@ -495,11 +499,15 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
     if end > self.offset && (indirect || operator != "*") {
       // 引用符の内側の代替値では、`<(` は通常の文字になる。`:?` と `?` では実行される。
       let is_value = operator is (":-" | "-" | ":=" | "=" | ":+" | "+")
+      if self.is_posix() {
+        literal_quotes = quoted && (is_value || operator is (":?" | "?"))
+      } else {
+        // Bash では、パターンや `:?` の単語の中は、引用符の外と同じになる。
+        self.quoted = quoted && (is_value || operator == ":")
+        expanded_quotes = quoted && is_value
+      }
       // `${a:1<(2)}` の `<` は、算術式の比較になる。
-      literal_process = (self.quoted && is_value) || operator == ":"
-      literal_quotes = self.is_posix() &&
-        self.quoted &&
-        (is_value || operator is (":?" | "?"))
+      literal_process = (quoted && is_value) || operator == ":"
       extended = extended || !is_standard
       self.push(ParameterOperator, end)
     }
@@ -511,16 +519,21 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
   }
   if !(self.peek(mode).kind is (RBrace | Eof)) {
     let checkpoint = self.checkpoint()
-    while !(self.peek(mode).kind is (RBrace | Eof)) {
-      let token = self.peek(mode)
-      if token.kind is ProcessOpen && literal_process {
-        self.push(Literal, token.end)
-      } else {
-        self.part(token)
+    if expanded_quotes {
+      self.quoted_value()
+    } else {
+      while !(self.peek(mode).kind is (RBrace | Eof)) {
+        let token = self.peek(mode)
+        if token.kind is ProcessOpen && literal_process {
+          self.push(Literal, token.end)
+        } else {
+          self.part(token)
+        }
       }
     }
     ignore(self.wrap(checkpoint, Word))
   }
+  self.quoted = quoted
   if self.peek(mode).kind is RBrace {
     self.bump(self.peek(mode))
     if extended {
@@ -530,6 +543,210 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
     self.unclosed("`}`", opener)
   }
   ignore(self.wrap(checkpoint, ParameterExpansion))
+}
+
+///|
+/// 二重引用符または heredoc の内側にある、Bash の代替値。`}` の手前まで読む。
+///
+/// `'...'` と `$'...'` の内側の `}` は `${...}` を閉じないが、内側は展開される。`'...'` の `'` は
+/// 文字として残り、`$'...'` は、エスケープを復元した内容を二重引用符で囲んだものと同じになる。
+fn Parser::quoted_value(self : Parser) -> Unit {
+  let checkpoint = self.checkpoint()
+  let start = self.offset
+  let quotes = []
+  let mut is_spanning = false
+  while !(self.peek(Parameter).kind is (RBrace | Eof)) {
+    let token = self.peek(Parameter)
+    if self.is_literal_open(token) {
+      self.push(Literal, token.start + 1)
+    } else if token.kind is (SingleQuoted | AnsiQuoted) {
+      quotes.push(token)
+      if !self.expanded_quotes(token) {
+        is_spanning = is_spanning || token.kind is SingleQuoted
+        self.bump(token)
+      }
+    } else {
+      self.part(token)
+    }
+  }
+  if is_spanning && self.peek(Parameter).kind is RBrace {
+    self.spanning_quotes(checkpoint, start, quotes)
+  }
+}
+
+///|
+/// `<(` と、heredoc の本文での `$'...'` の `$` は、代替値では通常の文字になる。
+fn Parser::is_literal_open(self : Parser, token : @syntax.Token) -> Bool {
+  match token.kind {
+    ProcessOpen => true
+    AnsiQuoted | Unterminated =>
+      self.in_heredoc && self.char(token.start) == '$'
+    _ => false
+  }
+}
+
+///|
+/// 代替値の `'...'` か `$'...'` の内側を展開として読む。展開が内側だけでは閉じない場合と、
+/// `$'...'` を展開として読めない場合は、何も読まずに false を返す。
+fn Parser::expanded_quotes(self : Parser, token : @syntax.Token) -> Bool {
+  let { elements, errors, .. } = self.shared
+  let checkpoint = self.checkpoint()
+  let error_count = errors.length()
+  let is_expanded = if token.kind is AnsiQuoted {
+    self.expanded_ansi(token)
+  } else {
+    self.push(Literal, token.start + 1)
+    self.expanded_text(token.end - 1)
+    self.push(Literal, token.end)
+    true
+  }
+  if is_expanded && errors.length() == error_count {
+    return true
+  }
+  elements.truncate(checkpoint)
+  errors.truncate(error_count)
+  self.offset = token.start
+  false
+}
+
+///|
+/// `'$(echo 'a')'` のように、展開が `'...'` の終わりをまたぐ代替値を読み直す。`start` は代替値の
+/// 始まりで、現在位置がその終わり。`quotes` は、代替値の直下にある `'...'` と `$'...'`。
+///
+/// `'$('` のように、読み直しても閉じない展開は、`bash -n` では構文エラーにならないため、
+/// 元の結果のまま残す。
+fn Parser::spanning_quotes(
+  self : Parser,
+  checkpoint : Int32,
+  start : Int32,
+  quotes : Array[@syntax.Token],
+) -> Unit {
+  let shared = self.shared
+  let end = self.offset
+  guard shared.retry_budget >= 0 else { return }
+  shared.retry_budget -= end - start
+  let { elements, errors, truncated, .. } = shared
+  let error_count = errors.length()
+  let original = elements[checkpoint:].to_owned()
+  elements.truncate(checkpoint)
+  let inner = Parser::new(
+    { ..self.lexer, limit: end, },
+    self.origin,
+    shared,
+    start,
+  )
+  inner.quoted = true
+  let is_closed = inner.spanning_rest(quotes, self.in_heredoc, self.braced)
+  shared.truncated = truncated
+  if !is_closed || errors.length() > error_count {
+    elements.truncate(checkpoint)
+    elements.append(original)
+    errors.truncate(error_count)
+  }
+}
+
+///|
+/// 範囲の終わりまで読む。展開の終わりが `quotes` の区切りと合わなければ、false を返す。
+fn Parser::spanning_rest(
+  self : Parser,
+  quotes : Array[@syntax.Token],
+  in_heredoc : Bool,
+  braced : Bool,
+) -> Bool {
+  let mut index = 0
+  while self.offset < self.lexer.limit {
+    while index < quotes.length() && quotes[index].end <= self.offset {
+      index += 1
+    }
+    let is_quoted = index < quotes.length() &&
+      quotes[index].start <= self.offset
+    let is_ansi = is_quoted && quotes[index].kind is AnsiQuoted
+    // `'...'` の内側は、heredoc の本文と同じ方法で読む。
+    self.in_heredoc = in_heredoc || (is_quoted && !is_ansi)
+    self.braced = braced && !is_quoted
+    if is_ansi {
+      let token = quotes[index]
+      guard token.start == self.offset else { return false }
+      if !self.expanded_quotes(token) {
+        self.bump(token)
+      }
+    } else if is_quoted {
+      let token = self.peek(Heredoc)
+      if token.kind is Literal {
+        self.push(Literal, token.end.min(quotes[index].end))
+      } else {
+        self.part(token)
+      }
+    } else {
+      let token = self.peek(Parameter)
+      if self.is_literal_open(token) {
+        self.push(Literal, token.start + 1)
+      } else if token.kind
+        is (SingleQuoted | AnsiQuoted | Unterminated | RBrace) {
+        return false
+      } else {
+        self.part(token)
+      }
+    }
+  }
+  true
+}
+
+///|
+/// 展開を含む `$'...'` を、二重引用符の文字列として読む。展開がなければ false を返す。
+fn Parser::expanded_ansi(self : Parser, token : @syntax.Token) -> Bool {
+  guard self.unescaped_ansi(token.start + 2, token.end - 1) is Some(inner) else {
+    return false
+  }
+  let checkpoint = self.checkpoint()
+  self.push(DoubleQuote, token.start + 2)
+  inner.expanded_rest()
+  self.offset = token.end - 1
+  self.push(DoubleQuote, token.end)
+  let node = self.wrap(checkpoint, DoubleQuoted)
+  node.children.any(child => child is (Node(_) | Token({ kind: Variable, .. })))
+}
+
+///|
+/// `$'...'` の内側のエスケープを復元した文字列の Parser。`\x24` のように、元の表記から
+/// 文字がわからないものを含む場合と、NUL で途切れる場合は None。
+fn Parser::unescaped_ansi(self : Parser, start : Int32, end : Int32) -> Parser? {
+  let source = self.lexer.text[:end]
+  let text = StringBuilder()
+  let origin = []
+  let mut offset = start
+  while offset < end {
+    origin.push(self.at(offset))
+    if self.char(offset) == '\\' &&
+      ansi_escape(source, offset + 1) is Some((value, next)) {
+      let is_same = value == self.char(offset + 1)
+      guard value != 0 && (is_same || !(value is (' '..<='~'))) else {
+        return None
+      }
+      // ASCII 以外の文字は、構文に影響しない。
+      text.write_char(
+        if value is (1..<=0x7F) {
+          value.unsafe_to_char()
+        } else {
+          '\u{FFFD}'
+        },
+      )
+      offset = next
+    } else {
+      text.write_view(source[offset:offset + 1])
+      offset += 1
+    }
+  }
+  origin.push(self.at(end))
+  let text = text.to_string()
+  Some(
+    Parser::new(
+      { ..self.lexer, text, limit: text.length(), },
+      Some(origin),
+      self.shared,
+      0,
+    ),
+  )
 }
 
 ///|

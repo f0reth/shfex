@@ -252,6 +252,39 @@ test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes keep
   expect(execute(shell, result.output).stdout).toBe("<one two>\n<three>\n<one two>\n<three>\n");
 });
 
+// SH012 の前提。分けて代入すれば、展開の内側の失敗がわかる。
+test.each(availableShells)("declarations hide failures inside expansions in %s", (shell) => {
+  for (const value of ["${y:-$(false)}", "${p#$(false)}", "$((1 + $(echo 1; false)))", "\"${y:-'$(false)'}\"", "\"${y:-$'$(false)'}\""]) {
+    const run = (command: string) => execute(shell, `unset y\np=1\n${command}x=${value}\necho $?\n`).stdout;
+    expect(run(""), value).toBe("1\n");
+    expect(run("export "), value).toBe("0\n");
+    const { diagnostics } = engine.lint(`export x=${value}\n`, { dialect: SHELLS[shell].dialect });
+    expect(diagnostics.map(({ code }) => code), value).toContain("SH012");
+  }
+});
+
+test.runIf(availableShells.includes("bash"))("quoted alternatives keep the output in bash", () => {
+  for (const value of ["$'\\444`echo hi`'", "$'\\x{24}`echo hi`'", "$'\\t`echo hi`'", "'`echo 'a'; echo b`'", "'$(echo   'a' \"b\" `echo 'c'`)' 'd'", "'${z:-'c'}' `echo d`"]) {
+    const source = `unset y z\nexport x="\${y:-${value}}"\necho "$x"\n`;
+    const options = { dialect: "bash" as const };
+    const expected = execute("bash", source);
+    expect(expected.status, value).toBe(0);
+    const { output: fixed } = engine.fix(source, options) as { output: string };
+    expect(execute("bash", fixed).stdout, fixed).toBe(expected.stdout);
+    const { output: formatted } = engine.format(source, options) as { output: string };
+    expect(execute("bash", formatted).stdout, formatted).toBe(expected.stdout);
+  }
+});
+
+test.runIf(availableShells.includes("bash"))("declarations hide failures across single quotes in bash", () => {
+  const value = "\"${y:-'$(echo 'a'; false)'}\"";
+  const run = (command: string) => execute("bash", `unset y\n${command}x=${value}\necho $?\n`).stdout;
+  expect(run("")).toBe("1\n");
+  expect(run("export ")).toBe("0\n");
+  const { diagnostics } = engine.lint(`export x=${value}\n`, { dialect: "bash" });
+  expect(diagnostics.map(({ code }) => code)).toContain("SH012");
+});
+
 // `${ ...; }` は Bash 5.3 で加わった。
 test.runIf(availableShells.includes("bash") && execute("bash", "echo ${ echo a; }\n").status === 0)("unsafe fixes quote substitutions in the current shell in bash", () => {
   const source = "printf '<%s>\\n' ${ echo \"a  b\"; } x${| REPLY='c  d'; } ${\necho '*' # it's\n}\n";
