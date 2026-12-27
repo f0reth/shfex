@@ -19,6 +19,8 @@ pub(all) enum Mode {
   Regex
   /// `=~` の右辺や extglob の括弧の内側。空白や演算子も単語の一部。
   Group
+  /// Zsh の代入の値にある括弧の内側。`Group` と異なり、`;`、`&`、`<`、`>` で単語が終わる。
+  ValueGroup
   DoubleQuote
   /// `${...}` の演算子より後ろ。
   Parameter
@@ -64,7 +66,7 @@ pub fn Lexer::next(self : Lexer, offset : Int32, mode : Mode) -> @syntax.Token {
   } else {
     match mode {
       Command | Word | WordPart | Conditional => self.unquoted(offset, mode)
-      Regex | Group => self.pattern(offset, mode)
+      Regex | Group | ValueGroup => self.pattern(offset, mode)
       DoubleQuote | Heredoc => self.quoted(offset, mode)
       Parameter | QuotedParameter => self.parameter(offset, mode)
       Arithmetic => self.arithmetic(offset)
@@ -92,6 +94,38 @@ pub fn Lexer::name_end(self : Lexer, offset : Int32) -> Int32 {
   let mut end = offset + 1
   while is_name_start(self.char(end)) || is_digit(self.char(end)) {
     end += 1
+  }
+  end
+}
+
+///|
+/// 代入の左辺では名前の途中に行継続を挟める。名前の後の行継続は含めない。
+pub fn Lexer::assignment_name_end(self : Lexer, offset : Int32) -> Int32 {
+  if self.dialect is Zsh && is_digit(self.char(offset)) {
+    return self.digits_end(offset)
+  }
+  guard is_name_start(self.char(offset)) else { return offset }
+  let mut end = offset + 1
+  while true {
+    let next = self.continuations_end(end)
+    if !is_name_start(self.char(next)) && !is_digit(self.char(next)) {
+      break
+    }
+    end = next + 1
+  }
+  end
+}
+
+///|
+/// 行継続だけを読み飛ばす。
+pub fn Lexer::continuations_end(self : Lexer, offset : Int32) -> Int32 {
+  let mut end = offset
+  while self.char(end) == '\\' {
+    let len = self.newline_length(end + 1)
+    if len == 0 {
+      break
+    }
+    end += 1 + len
   }
   end
 }
@@ -412,7 +446,12 @@ fn Lexer::pattern(
     let char = self.char(end)
     let is_special = match char {
       '\'' | '"' | '\\' | '$' | '`' | '(' | ')' => true
-      ' ' | '\t' | '\n' | ';' | '&' | '<' | '>' => mode is Regex
+      ' ' | '\t' | '\n' => mode is Regex
+      '<' if mode is ValueGroup && self.numeric_glob_end(end) is Some(glob) => {
+        end = glob
+        continue
+      }
+      ';' | '&' | '<' | '>' => mode is (Regex | ValueGroup)
       '\r' => mode is Regex && self.char(end + 1) == '\n'
       _ => false
     }
@@ -431,6 +470,8 @@ fn Lexer::pattern(
       '`' => (Backtick, offset + 1)
       ' ' | '\t' => self.blank(offset)
       '\n' | '\r' => (Newline, offset + self.newline_length(offset))
+      '<' | '>' if mode is ValueGroup && self.char(offset + 1) == '(' =>
+        (ProcessOpen, offset + 2)
       _ => self.operator(offset)
     }
   }

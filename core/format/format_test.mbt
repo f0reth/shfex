@@ -232,6 +232,30 @@ test "arrays and conditions keep their line breaks" {
 }
 
 ///|
+test "arrays after a line continuation" {
+  for dialect in ([Bash, Bats, Posix] : Array[@syntax.Dialect]) {
+    for
+      source, expected in {
+        "a=\\\n(1   2)": "a=\\\n(1 2)\n",
+        "a+=\\\n\\\n(1   2)": "a+=\\\n\\\n(1 2)\n",
+        "a[0]=\\\n(1   2)": "a[0]=\\\n(1 2)\n",
+        "declare  a=\\\n(1   2)": "declare a=\\\n(1 2)\n",
+        "a=\\\n(\n1   2\n)": "a=\\\n(\n\t1 2\n)\n",
+      } {
+      assert_eq(format(source, dialect~), expected, msg=source)
+    }
+  }
+  for dialect in ([Bash, Bats, Posix, Zsh] : Array[@syntax.Dialect]) {
+    for target in ["a\\\n=", "a+\\\n=", "ab\\\n1c\\\n\\\n+\\\n="] {
+      assert_eq(format(target + "(1   2)", dialect~), target + "(1 2)\n")
+    }
+  }
+  // Zsh では glob の括弧なので、空白も値に含まれる。
+  assert_eq(format("a=\\\n(1   2)", dialect=Zsh), "a=\\\n(1   2)\n")
+  assert_eq(format("a=(1   2)", dialect=Zsh), "a=(1 2)\n")
+}
+
+///|
 test "comments" {
   check({
     "#!/bin/sh\n  #a \n b#c   #d ": "#!/bin/sh\n#a \nb#c #d \n",
@@ -470,6 +494,47 @@ test "Zsh" {
       "a() { }": "a() { }\n",
     } {
     assert_eq(format(source, dialect=Zsh), expected, msg=source)
+  }
+}
+
+///|
+test "process substitutions in parentheses of Zsh assignments" {
+  for
+    source, expected in {
+      // 括弧の内側は原文のまま出力する。
+      "a=x(<(echo one; echo  two));  b": "a=x(<(echo one; echo  two)); b\n",
+      "a=x(>(cat  >/dev/null))  b": "a=x(>(cat  >/dev/null)) b\n",
+      "a=x(1  (<(b;c)));  d": "a=x(1  (<(b;c))); d\n",
+      // 外側の括弧が閉じないため、直後の空白も変えない。
+      "a=x(1  <(b;c);  d": "a=x(1  <(b;c);  d\n",
+    } {
+    assert_eq(format(source, dialect=Zsh), expected, msg=source)
+    assert_eq(format(expected, dialect=Zsh), expected, msg=expected)
+  }
+}
+
+///|
+test "unclosed parentheses in Zsh assignments" {
+  for
+    source, expected in {
+      // 値はファイルの終わりまで続くため、末尾の改行も加えない。
+      "b  c\na=\\\n(1  2": "b c\na=\\\n(1  2",
+      "a=\\\n(1  2\nb  c\n\n": "a=\\\n(1  2\nb  c\n\n",
+      "a=b(1  $(c   d)": "a=b(1  $(c   d)",
+      "local  a=\\\n(1  2": "local a=\\\n(1  2",
+      // 直後に空白や改行を加えると、値に含まれてしまう。
+      "a=\\\n(1  2;  b  c": "a=\\\n(1  2;  b c\n",
+      "a=\\\n(1;\n\nb  c": "a=\\\n(1;\n\nb c\n",
+      "a=\\\n(1;": "a=\\\n(1;",
+      "a=\\\n(1  2&&b  c": "a=\\\n(1  2&& b c\n",
+      "a=\\\n(1  2>b  c": "a=\\\n(1  2>b c\n",
+      "a=\\\n(1<2-3>  <(b)": "a=\\\n(1<2-3>  <(b)",
+      "if a=\\\n(1;  then  b; fi": "if a=\\\n(1;  then b; fi\n",
+      "{ a=\\\n(1;  }": "{ a=\\\n(1;  }\n",
+      "a=\\\n((1  2);  b  c": "a=\\\n((1  2);  b c\n",
+    } {
+    assert_eq(format(source, dialect=Zsh), expected, msg=source)
+    assert_eq(format(expected, dialect=Zsh), expected, msg=expected)
   }
 }
 

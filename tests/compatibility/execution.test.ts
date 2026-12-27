@@ -107,6 +107,38 @@ test.runIf(availableShells.includes("bash"))("formatting keeps redirections righ
   expect(execute("bash", format("bash", source))).toEqual(result);
 });
 
+for (const shell of ["bash", "zsh"] as const) {
+  test.runIf(availableShells.includes(shell))(`formatting keeps continued assignment targets in ${shell}`, () => {
+    const source = 'a\\\n=(1   2)\na+\\\n=(3   4)\nab\\\n1c=(5   6)\nprintf "<%s>\\n" "${a[@]}" "${ab1c[@]}"\n';
+    const result = execute(shell, source);
+    expect(result.stdout).toBe("<1>\n<2>\n<3>\n<4>\n<5>\n<6>\n");
+    expect(execute(shell, format(shell, source))).toEqual(result);
+  });
+}
+
+test.runIf(availableShells.includes("bash"))("formatting keeps arrays after a line continuation in bash", () => {
+  const source = "a=\\\n(1   2)\na+=\\\n(3)\ndeclare b=\\\n(4   5)\necho  ${#a[@]} ${#b[@]}\n";
+  const result = execute("bash", source);
+  expect(result.stdout).toBe("3 2\n");
+  expect(execute("bash", format("bash", source))).toEqual(result);
+});
+
+// Zsh では、= の直後で行を継続すると括弧内の空白も値に含まれる。
+test.runIf(availableShells.includes("zsh"))("formatting keeps values after a line continuation in zsh", () => {
+  const source = "a=\\\n(1   2)\nprint  -r -- \"$a\"\n";
+  const result = execute("zsh", source);
+  expect(result.stdout).toBe("(1   2)\n");
+  expect(execute("zsh", format("zsh", source))).toEqual(result);
+});
+
+// 閉じない ( の後に空白や改行を加えると、値が変わる。
+test.runIf(availableShells.includes("zsh"))("formatting keeps values with an unclosed parenthesis in zsh", () => {
+  const source = 'a=\\\n(1  2;  print  -r -- "[$a]"\nb=x(3  4&&print  -r -- "[$b]"\n';
+  const result = execute("zsh", source);
+  expect(result.stdout).toBe("[(1  2]\n[x(3  4]\n");
+  expect(execute("zsh", format("zsh", source))).toEqual(result);
+});
+
 // 標準出力が閉じるまで待つため、プロセス置換の出力もすべて含まれる。
 test.runIf(availableShells.includes("zsh"))("formatting keeps `>>(cmd)` in zsh", () => {
   const source = "echo  hi >>(cat; echo end)\n";

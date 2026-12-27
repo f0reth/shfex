@@ -973,6 +973,12 @@ test "SH016 unused-variable" {
       "a=1; f() { local a=2; echo $a; }; f": ["a"],
       "set -- --abc; a=1; run": ["a"],
       "set b -a; a=1; run": ["a"],
+      // 変数名の途中の行継続は、名前に含まれない。
+      "export a\\\nb=1; run": [],
+      "declare -x a\\\nb=1; run": [],
+      "f() { local a\\\nb=1; }; f; echo $ab": ["a\\\nb"],
+      "x=1; declare -i a\\\nb=0; ab=x; echo $ab": [],
+      "x=1; declare -i ab; a\\\nb=x; echo $ab": [],
       "set +a; a=1; run": ["a"],
       "set +o allexport; a=1; run": ["a"],
       "set -o pipefail; a=1; run": ["a"],
@@ -1082,10 +1088,11 @@ test "SH017 undefined-variable" {
       "cat <<'E'\n$a\nE\nrun", "cat <<$a\n$a\nrun", "f() { echo $a; }", "unset a; run",
       "f() { echo $a; }; g() { f; }; a=x g", "f() { echo $a; }; a=x run f", "f() { echo $a; }; a=x \"$1\"",
       "f() { echo $a; }; a=x . ./lib.sh", "declare -p a; run", "f() { echo $a; }; a=x f",
-      "f() { echo $a; }; g() { a=x f; }; g",
+      "f() { echo $a; }; g() { a=x f; }; g", "ab\\\n1c=(x y); echo $ab1c", "a+\\\n=(x); echo $a",
     ] {
     assert_eq(variables("SH017", source), [], msg=source)
   }
+  assert_eq(variables("SH017", "f() { local a\\\nb=1; }; f; echo $ab"), ["$ab"])
   // 特殊組み込みコマンドの前の代入は、POSIX では後に残る。
   assert_eq(variables("SH017", "a=x export b; echo $a", dialect=Posix), [])
   assert_eq(variables("SH017", "a=x true; echo $a", dialect=Posix), ["$a"])

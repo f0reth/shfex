@@ -16,8 +16,10 @@ pub(all) struct Lexer {
   limit : Int32
   dialect : @syntax.Dialect
 }
+pub fn Lexer::assignment_name_end(Self, Int32) -> Int32
 pub fn Lexer::at_closing_brace(Self, Int32) -> Bool
 pub fn Lexer::char(Self, Int32) -> Int32
+pub fn Lexer::continuations_end(Self, Int32) -> Int32
 pub fn Lexer::name_end(Self, Int32) -> Int32
 pub fn Lexer::newline_length(Self, Int32) -> Int32
 pub fn Lexer::next(Self, Int32, Mode) -> @syntax.Token
@@ -36,6 +38,7 @@ pub(all) enum Mode {
   Conditional
   Regex
   Group
+  ValueGroup
   DoubleQuote
   Parameter
   QuotedParameter

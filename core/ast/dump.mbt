@@ -346,11 +346,11 @@ fn Dumper::word_or_assignment(self : Dumper, node : @syntax.Node) -> Unit {
 fn Dumper::assignment(self : Dumper, assignment : Assignment) -> Unit {
   self.write("(")
   if assignment.operator() is Some(operator) {
-    self.token(operator)
+    self.write(assignment_text(operator, self.source))
   }
   self.write(" ")
   if assignment.name() is Some(name) {
-    self.token(name)
+    self.write(assignment_text(name, self.source))
   }
   if assignment.subscript() is Some(subscript) {
     self.write(self.source[subscript.start:subscript.end])

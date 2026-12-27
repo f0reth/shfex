@@ -59,6 +59,8 @@ priv struct Printer {
   /// 行末の抑制コメントがある行。適用先が変わらないよう、行の内容を変えない。
   pinned_lines : Array[(Int32, Int32)]
   pending : Array[Pending]
+  /// Zsh の代入の値にある、閉じない `(` の終わり。直後に加えた空白や改行は値に含まれる。
+  open_globs : Set[Int32]
 }
 
 ///|
@@ -67,7 +69,13 @@ fn Printer::new(document : Document, dialect : @syntax.Dialect) -> Printer {
   let trivia = []
   collect_trivia(parsed.root, suppressions.raw_regions, trivia)
   let pending : Array[Pending] = []
+  let open_globs : Set[Int32] = Set([])
   parsed.root.each(node => {
+    if node.kind is ExtendedGlob &&
+      node.children[0] is Token({ kind: ExtglobOpen, .. }) &&
+      !(node.children.last() is Some(Token({ kind: RParen, .. }))) {
+      open_globs.insert(node.end)
+    }
     if node.kind is Redirect &&
       @ast.Redirect(node).operator() is Some({ kind: DLess | DLessDash, .. }) {
       let mut body = match parsed.heredocs.get(node.start) {
@@ -99,6 +107,7 @@ fn Printer::new(document : Document, dialect : @syntax.Dialect) -> Printer {
     .flat_map(directive => directive.ranges.iter())
     .to_array(),
     pending,
+    open_globs,
   }
 }
 
@@ -293,6 +302,10 @@ fn Printer::gap(
 ) -> Bool {
   let items = self.upcoming(next)
   let has_newline = items.any(item => item is Token({ kind: Newline, .. }))
+  if self.open_globs.contains(self.last_end) {
+    self.raw(self.last_end, next)
+    return has_newline
+  }
   let is_forced = items.any(item => {
     item is (Token({ kind: Comment, .. }) | Heredoc(_) | Raw(_, _))
   })
@@ -384,6 +397,10 @@ fn Printer::contents(
 ///|
 fn Printer::print(self : Printer) -> String {
   ignore(self.statements(self.root, "", Keep))
+  if self.open_globs.contains(self.last_end) {
+    self.raw(self.last_end, self.source.length())
+    return self.output.to_string()
+  }
   // 最後のコマンドより後ろ。ファイルの末尾は改行 1 つにする。
   let items = self.trivia[self.cursor:]
   let newlines = self.contents(items)

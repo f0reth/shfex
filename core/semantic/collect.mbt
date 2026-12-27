@@ -740,13 +740,13 @@ fn Collector::assigned(
 ) -> Unit {
   let assignment = @ast.Assignment(node)
   if assignment.name() is Some(name) {
-    let text = name.text(self.source).to_owned()
+    let text = @ast.assignment_text(name, self.source)
     let shape : Shape? = if assignment.subscript() is Some(_) {
       None
     } else if assignment.elements() is Some(_) {
       Some(Array)
     } else if assignment.operator() is Some(operator) &&
-      operator.text(self.source) == "+=" {
+      @ast.assignment_text(operator, self.source) == "+=" {
       None
     } else {
       Some(Scalar)
@@ -793,7 +793,7 @@ fn Collector::simple_command(
         if @ast.Assignment(child).name() is Some(name) {
           self.values.push(
             (
-              name.text(self.source).to_owned(),
+              @ast.assignment_text(name, self.source),
               () => {
                 self.expression(name.end, child.end, scope, is_variable=false)
               },
@@ -834,7 +834,7 @@ fn Collector::environment(
   }
   for assignment in command.assignments() {
     if assignment.name() is Some(name) {
-      routine.locals.insert(name.text(self.source).to_owned())
+      routine.locals.insert(@ast.assignment_text(name, self.source))
     }
   }
   routines.push(routine)
@@ -1122,8 +1122,8 @@ fn Collector::declaration(
       _ => None
     }
     let (name, start, end) = match name {
-      Some({ start, end, .. }) =>
-        (self.source[start:end].to_owned(), start, end)
+      Some({ start, end, .. } as token) =>
+        (@ast.assignment_text(token, self.source), start, end)
       None if is_name(text) => (text, argument.start, argument.end)
       None => {
         // `export "$name=$value"` では、対象が決まらない。

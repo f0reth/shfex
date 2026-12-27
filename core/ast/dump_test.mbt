@@ -290,7 +290,8 @@ test "arrays" {
     golden(
       [
         "a=(b \"c\" [2]=d [k]+=e [a-z]*) f=()", "a[0]=x a[$i + 1]+=y cmd", "declare -a a=(b) c[1]=d",
-        "a=(\n  b # comment\n\n  c\n)", "a[0]* b[c]",
+        "a=(\n  b # comment\n\n  c\n)", "a=\\\n(b c) d+=\\\n\\\n(e)", "ab\\\n1c\\\n=(x) d+\\\n=(y)",
+        "a[0]* b[c]",
       ],
       Bash,
     ),
@@ -306,6 +307,12 @@ test "arrays" {
       #|
       #|"a=(\n  b # comment\n\n  c\n)"
       #|(cmd (= a (array 'b' 'c')))
+      #|
+      #|"a=\\\n(b c) d+=\\\n\\\n(e)"
+      #|(cmd (= a (array 'b' 'c')) (+= d (array 'e')))
+      #|
+      #|"ab\\\n1c\\\n=(x) d+\\\n=(y)"
+      #|(cmd (= ab1c (array 'x')) (+= d (array 'y')))
       #|
       #|"a[0]* b[c]"
       #|(cmd (word 'a' '[0]' '*') (word 'b' '[c]'))
@@ -556,7 +563,7 @@ test "Zsh words" {
       [
         "echo $a[1] \"$a[(r)x y]\" $#a $+a[b] $=a a$", "echo ${(f)a[1][2]:#b} ${${a#b}:h}",
         "echo *(.) (a|b)*~c <1-10> a=(1 2)", "a=(*(.) $b) 1=c d==(e)", "typeset -A m=(a 1); integer n=1",
-        "{ echo a}", "{a}", "echo {a,b} }x",
+        "{ echo a}", "{a}", "echo {a,b} }x", "a=\\\n(1  2; b",
       ],
       Zsh,
     ),
@@ -585,6 +592,10 @@ test "Zsh words" {
       #|
       #|"echo {a,b} }x"
       #|(cmd 'echo' '{a,b}' '}x')
+      #|
+      #|"a=\\\n(1  2; b"
+      #|(cmd (= a (glob '(1  2')))
+      #|(cmd 'b')
       #|
       #|
     ),

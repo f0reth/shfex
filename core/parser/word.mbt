@@ -38,11 +38,17 @@ fn Parser::word(self : Parser, mode : @lexer.Mode) -> Bool {
 }
 
 ///|
-/// 単語の 2 つ目以降の部品を読み、`checkpoint` 以降をまとめる。
-fn Parser::word_rest(self : Parser, checkpoint : Int32) -> Unit {
+/// 単語の 2 つ目以降の部品を読み、`checkpoint` 以降をまとめる。`is_value` なら代入の値。
+fn Parser::word_rest(
+  self : Parser,
+  checkpoint : Int32,
+  is_value~ : Bool = false,
+) -> Unit {
   while true {
     let token = self.peek(WordPart)
-    if is_word_part(token.kind) {
+    if is_value && self.is_zsh() && token.kind is ExtglobOpen {
+      self.value_glob(token)
+    } else if is_word_part(token.kind) {
       self.part(token)
     } else if token.kind is LineContinuation {
       // 行継続の後に単語の続きがなければ、次の単語の前の空白として扱う。
@@ -382,6 +388,30 @@ fn Parser::extended_glob(self : Parser, token : @syntax.Token) -> Unit {
 }
 
 ///|
+/// Zsh の代入の値にある括弧。値は glob として展開されないため、閉じない `(` も通常の文字になる。
+fn Parser::value_glob(self : Parser, token : @syntax.Token) -> Unit {
+  let checkpoint = self.checkpoint()
+  self.bump(token)
+  let mut depth = 1
+  while depth > 0 {
+    let token = self.peek(ValueGroup)
+    match token.kind {
+      LParen => {
+        depth += 1
+        self.push(Literal, token.end)
+      }
+      RParen => {
+        depth -= 1
+        self.push(if depth == 0 { RParen } else { Literal }, token.end)
+      }
+      kind if is_word_part(kind) || kind is LineContinuation => self.part(token)
+      _ => break
+    }
+  }
+  ignore(self.wrap(checkpoint, ExtendedGlob))
+}
+
+///|
 /// 開始済みの括弧に対応する `)` まで。括弧はパターンの一部なので Literal とする。
 fn Parser::group(self : Parser, opener : @syntax.Token) -> Unit {
   let mut depth = 1
@@ -487,34 +517,40 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
 ///|
 /// 代入、または代入と同じ形で始まる単語。どちらでもなければ何も読まずに false を返す。
 fn Parser::assignment(self : Parser) -> Bool {
-  let name = if self.is_zsh() {
-    self.lexer.zsh_target_end(self.offset)
-  } else {
-    self.lexer.name_end(self.offset)
-  }
+  let name = self.lexer.assignment_name_end(self.offset)
   guard name > self.offset && self.peek(Word).kind is Literal else {
     return false
   }
-  let is_subscript = self.is_assignment_subscript(name)
-  guard is_subscript || self.assignment_operator_end(name) > name else {
-    return false
-  }
+  let mut op = self.lexer.continuations_end(name)
+  let is_subscript = self.is_assignment_subscript(op)
+  let mut end = self.assignment_operator_end(op)
+  guard is_subscript || end > op else { return false }
   let checkpoint = self.checkpoint()
   let start = self.at(self.offset)
   self.push(Name, name)
-  let mut extended = is_subscript
+  self.consume_continuations(op)
   if is_subscript {
     self.subscript()
-    if self.assignment_operator_end(self.offset) == self.offset {
+    op = self.lexer.continuations_end(self.offset)
+    end = self.assignment_operator_end(op)
+    if end == op {
       // `a[0]` のような glob を含む通常の単語。
       self.rename_to_literal(checkpoint)
       self.word_rest(checkpoint)
       return true
     }
+    self.consume_continuations(op)
   }
-  extended = self.char(self.offset) == '+' || extended
-  self.push(AssignmentOperator, self.assignment_operator_end(self.offset))
-  if self.char(self.offset) == '(' {
+  let mut extended = is_subscript || self.char(op) == '+'
+  self.push(AssignmentOperator, end)
+  // Zsh では、行継続の後の `(` は配列ではなく glob の括弧になる。
+  let value_start = if self.is_zsh() {
+    self.offset
+  } else {
+    self.lexer.continuations_end(self.offset)
+  }
+  if self.char(value_start) == '(' {
+    self.consume_continuations(value_start)
     self.array()
     extended = true
   } else {
@@ -534,11 +570,25 @@ fn Parser::rename_to_literal(self : Parser, index : Int32) -> Unit {
 }
 
 ///|
+fn Parser::consume_continuations(self : Parser, end : Int32) -> Unit {
+  while self.offset < end {
+    self.bump(self.peek(WordPart))
+  }
+}
+
+///|
 /// `=` または `+=` の終わり。なければ `offset`。
 fn Parser::assignment_operator_end(self : Parser, offset : Int32) -> Int32 {
   match self.char(offset) {
     '=' => offset + 1
-    '+' if self.char(offset + 1) == '=' => offset + 2
+    '+' => {
+      let equal = self.lexer.continuations_end(offset + 1)
+      if self.char(equal) == '=' {
+        equal + 1
+      } else {
+        offset
+      }
+    }
     _ => offset
   }
 }
@@ -549,9 +599,11 @@ fn Parser::is_assignment_subscript(self : Parser, offset : Int32) -> Bool {
   guard self.char(offset) == '[' else { return false }
   match self.lexer.dialect {
     // `a[` も通常の単語なので、`]` の直後に `=` か `+=` が続く場合だけ添字とみなす。
-    Posix =>
-      self.subscript_end(offset) is Some(end) &&
-      self.assignment_operator_end(end) > end
+    Posix => {
+      guard self.subscript_end(offset) is Some(end) else { return false }
+      let op = self.lexer.continuations_end(end)
+      self.assignment_operator_end(op) > op
+    }
     // `a[b() { ... }` のように、閉じない `[` は通常の文字になる。
     Zsh => self.subscript_end(offset) is Some(_)
     _ => true
@@ -634,11 +686,13 @@ fn Parser::array(self : Parser) -> Unit {
 fn Parser::array_element(self : Parser) -> Unit {
   let checkpoint = self.checkpoint()
   self.subscript()
-  let end = self.assignment_operator_end(self.offset)
-  if end == self.offset {
+  let op = self.lexer.continuations_end(self.offset)
+  let end = self.assignment_operator_end(op)
+  if end == op {
     self.word_rest(checkpoint)
     return
   }
+  self.consume_continuations(op)
   self.push(AssignmentOperator, end)
   self.assignment_value()
   ignore(self.wrap(checkpoint, Assignment))
@@ -653,12 +707,10 @@ fn Parser::assignment_value(self : Parser) -> Unit {
     self.char(self.offset + 1) == '(' {
     let checkpoint = self.checkpoint()
     self.part({ kind: ProcessOpen, start: self.offset, end: self.offset + 2, })
-    self.word_rest(checkpoint)
+    self.word_rest(checkpoint, is_value=true)
   } else if is_word_part(next.kind) {
     let checkpoint = self.checkpoint()
-    while self.offset < next.start {
-      self.bump(self.peek(WordPart))
-    }
-    self.word_rest(checkpoint)
+    self.consume_continuations(next.start)
+    self.word_rest(checkpoint, is_value=true)
   }
 }
