@@ -99,19 +99,33 @@ pub fn Lexer::name_end(self : Lexer, offset : Int32) -> Int32 {
 }
 
 ///|
-/// 代入の左辺では名前の途中に行継続を挟める。名前の後の行継続は含めない。
+/// 代入の左辺の名前の終わり。Zsh では、`1=a` のように位置パラメータにも代入できる。
 pub fn Lexer::assignment_name_end(self : Lexer, offset : Int32) -> Int32 {
   if self.dialect is Zsh && is_digit(self.char(offset)) {
     return self.digits_end(offset)
   }
+  self.continued_name_end(offset)
+}
+
+///|
+/// 途中に行継続を挟める変数名の終わり。名前の後の行継続は含めない。
+fn Lexer::continued_name_end(self : Lexer, offset : Int32) -> Int32 {
   guard is_name_start(self.char(offset)) else { return offset }
-  let mut end = offset + 1
-  while true {
-    let next = self.continuations_end(end)
-    if !is_name_start(self.char(next)) && !is_digit(self.char(next)) {
-      break
-    }
+  self.continued_end(offset, char => is_name_start(char) || is_digit(char))
+}
+
+///|
+/// `offset` から続く、`is_part` を満たす文字の終わり。文字の間には行継続を挟める。
+fn Lexer::continued_end(
+  self : Lexer,
+  offset : Int32,
+  is_part : (Int32) -> Bool,
+) -> Int32 {
+  let mut end = offset
+  let mut next = offset
+  while is_part(self.char(next)) {
     end = next + 1
+    next = self.continuations_end(end)
   }
   end
 }
@@ -140,26 +154,26 @@ fn Lexer::digits_end(self : Lexer, offset : Int32) -> Int32 {
 }
 
 ///|
-/// `${` の内側のパラメータ名の終わり。なければ `offset`。
+/// `${` の内側のパラメータ名の終わり。なければ `offset`。名前と番号の途中には行継続を挟める。
 pub fn Lexer::parameter_name_end(self : Lexer, offset : Int32) -> Int32 {
   match self.char(offset) {
     '@' | '*' | '#' | '?' | '-' | '$' | '!' => offset + 1
-    char if is_digit(char) => self.digits_end(offset)
-    _ => self.name_end(offset)
+    char if is_digit(char) => self.continued_end(offset, is_digit)
+    _ => self.continued_name_end(offset)
   }
 }
 
 ///|
-/// `${name` に続く演算子の終わり。なければ `offset`。
+/// `${name` に続く演算子の終わり。なければ `offset`。2 文字の間には行継続を挟める。
 pub fn Lexer::parameter_operator_end(self : Lexer, offset : Int32) -> Int32 {
-  let second = self.char(offset + 1)
-  match (self.char(offset), second) {
+  let next = self.continuations_end(offset + 1)
+  match (self.char(offset), self.char(next)) {
     (':', '-' | '=' | '?' | '+')
     | ('%', '%')
     | ('#', '#')
     | ('/', '/' | '#' | '%')
     | ('^', '^')
-    | (',', ',') => offset + 2
+    | (',', ',') => next + 1
     (':' | '-' | '=' | '?' | '+' | '%' | '#' | '/' | '^' | ',' | '@' | '*', _) =>
       offset + 1
     _ => offset
@@ -242,7 +256,7 @@ fn Lexer::ansi_quoted(
 }
 
 ///|
-/// どのモードでも展開になる `$` と `` ` ``。展開でなければ None。
+/// どのモードでも展開になる `$` と `` ` ``。展開でなければ None。`$` の直後には行継続を挟める。
 fn Lexer::expansion(
   self : Lexer,
   offset : Int32,
@@ -250,29 +264,44 @@ fn Lexer::expansion(
   if self.char(offset) == '`' {
     return Some((Backtick, offset + 1))
   }
-  if self.dialect is Zsh && self.zsh_variable_end(offset) is Some(end) {
+  let next = self.continuations_end(offset + 1)
+  if self.dialect is Zsh && self.zsh_variable_end(next) is Some(end) {
     return Some((Variable, end))
   }
-  let next = self.char(offset + 1)
-  match next {
+  match self.char(next) {
     '(' =>
-      if self.char(offset + 2) == '(' {
-        Some((ArithmeticOpen, offset + 3))
+      if self.char(next + 1) == '(' {
+        Some((ArithmeticOpen, next + 2))
       } else {
-        Some((CommandOpen, offset + 2))
+        Some((CommandOpen, next + 1))
       }
     '{' =>
-      match self.char(offset + 2) {
-        ' ' | '\t' | '\r' | '\n' | '|' => Some((BraceCommandOpen, offset + 2))
-        _ => Some((ParameterOpen, offset + 2))
+      match self.char(next + 1) {
+        ' ' | '\t' | '\r' | '\n' | '|' => Some((BraceCommandOpen, next + 1))
+        _ => Some((ParameterOpen, next + 1))
       }
-    '[' if self.dialect.is_extended() =>
-      Some((LegacyArithmeticOpen, offset + 2))
+    '[' if self.dialect.is_extended() => Some((LegacyArithmeticOpen, next + 1))
     '@' | '*' | '#' | '?' | '-' | '$' | '!' | '0'..<='9' =>
-      Some((Variable, offset + 2))
-    _ if is_name_start(next) => Some((Variable, self.name_end(offset + 1)))
+      Some((Variable, next + 1))
+    char if is_name_start(char) =>
+      Some((Variable, self.continued_name_end(next)))
     _ => None
   }
+}
+
+///|
+/// 二重引用符の内側での `$` と `` ` ``。
+fn Lexer::quoted_expansion(
+  self : Lexer,
+  offset : Int32,
+) -> (@syntax.TokenKind, Int32)? {
+  // Zsh では、`"$\⏎{a}"` や `"$\⏎(a)"` は文字列になる。
+  if self.dialect is Zsh &&
+    self.char(self.continuations_end(offset + 1)) is ('{' | '(' | '[') &&
+    self.char(offset + 1) == '\\' {
+    return None
+  }
+  self.expansion(offset)
 }
 
 ///|
@@ -495,6 +524,7 @@ fn Lexer::quoted(
           _ if self.newline_length(end + 1) > 0 => Some(self.escape(end))
           _ => None
         }
+      '$' | '`' if mode is DoubleQuote => self.quoted_expansion(end)
       '$' | '`' => self.expansion(end)
       _ => None
     }
@@ -521,7 +551,12 @@ fn Lexer::parameter(
     '"' => return (DoubleQuote, offset + 1)
     '\\' => return self.escape(offset)
     '$' if mode is Parameter => return self.dollar(offset)
-    '$' | '`' => return self.expansion(offset).unwrap_or((Literal, offset + 1))
+    '$' | '`' if mode is QuotedParameter =>
+      return self.quoted_expansion(offset).unwrap_or((Literal, offset + 1))
+    '`' => return (Backtick, offset + 1)
+    '<' | '>' if mode is Parameter &&
+      self.parameter_process_end(offset) is Some(end) =>
+      return (ProcessOpen, end)
     _ => ()
   }
   let mut end = offset + 1
@@ -529,10 +564,26 @@ fn Lexer::parameter(
     match self.char(end) {
       '}' | '"' | '\\' | '$' | '`' => break
       '\'' if mode is Parameter => break
+      '<' | '>' if mode is Parameter &&
+        self.parameter_process_end(end) is Some(_) => break
       _ => end += 1
     }
   }
   (Literal, end)
+}
+
+///|
+/// `${...}` の内側の `<(` か `>(` の終わり。間に行継続を挟める。
+///
+/// POSIX sh では通常の文字になる。Zsh では、`}` が括弧の内側でも `${...}` を閉じる。
+fn Lexer::parameter_process_end(self : Lexer, offset : Int32) -> Int32? {
+  guard self.dialect is (Bash | Bats) else { return None }
+  let open = self.continuations_end(offset + 1)
+  if self.char(open) == '(' {
+    Some(open + 1)
+  } else {
+    None
+  }
 }
 
 ///|

@@ -263,3 +263,13 @@ pub fn Node::restore(self : Node, source : String) -> String {
   self.each_token(token => output.write_view(token.text(source)))
   output.to_string()
 }
+
+///|
+/// 名前や演算子の途中に含まれる行継続を取り除く。
+pub fn without_continuations(text : StringView) -> String {
+  let text = text.to_owned()
+  if !text.contains("\\") {
+    return text
+  }
+  text.replace_all(old="\\\n", new="").replace_all(old="\\\r\n", new="")
+}

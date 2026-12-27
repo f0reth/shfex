@@ -9,7 +9,9 @@ fn dollar_assignment(context : Context, node : @syntax.Node) -> Unit {
     name.parts() is [Variable(variable), Literal(value), ..] &&
     value.text(context.source).has_prefix("=") &&
     !value.text(context.source).has_prefix("==") &&
-    is_identifier(variable.text(context.source)[1:]) else {
+    is_identifier(
+      @syntax.without_continuations(variable.text(context.source))[1:],
+    ) else {
     return
   }
   let { start, end, .. } = variable

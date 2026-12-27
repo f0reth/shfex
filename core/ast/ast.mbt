@@ -638,16 +638,6 @@ pub fn Redirect::target(self : Redirect) -> Word? {
 }
 
 ///|
-/// 代入の変数名と演算子に含まれる行継続を取り除く。
-pub fn assignment_text(token : @syntax.Token, source : String) -> String {
-  let text = token.text(source).to_owned()
-  if !text.contains("\\") {
-    return text
-  }
-  text.replace_all(old="\\\n", new="").replace_all(old="\\\r\n", new="")
-}
-
-///|
 /// 配列の `[key]=value` では None。
 pub fn Assignment::name(self : Assignment) -> @syntax.Token? {
   first_token(self.0, kind => kind is Name)

@@ -59,6 +59,56 @@ test "SH001 unquoted-variable" {
       "a=($b)": ["$b ?> a=(\"$b\")"],
       "echo \"$(rm $a)\"": ["$a ?> echo \"$(rm \"$a\")\""],
       "rm ${a:-'b'}": ["${a:-'b'}"],
+      // 引用すると、`\` が残り、`~` が展開されなくなる。
+      "rm ${a:-b\\ c}": ["${a:-b\\ c}"],
+      "rm ${a-~/b}": ["${a-~/b}"],
+      "rm ${a:-\"b\\ c\"}": ["${a:-\"b\\ c\"}"],
+      "rm ${a:-${b:-c\\ d}}": ["${a:-${b:-c\\ d}}"],
+      "rm ${a:-<(b)}": ["${a:-<(b)}"],
+      "rm ${a:->(b)}": ["${a:->(b)}"],
+      "rm ${a:-<\\\n(b)}": ["${a:-<\\\n(b)}"],
+      "rm ${a:-${b:-<(c)}}": ["${a:-${b:-<(c)}}"],
+      "rm ${a:-\"<(b)\"}": ["${a:-\"<(b)\"} ?> rm \"${a:-\"<(b)\"}\""],
+      "rm ${a:-<(echo })}": ["${a:-<(echo })}"],
+      "rm ${a:-<(b $c)}": ["${a:-<(b $c)}", "$c ?> rm ${a:-<(b \"$c\")}"],
+      // 引用符の内側の代替値では、`<(` は実行されない。
+      "rm \"${a:-<(b $c)}\"": [],
+      "rm \"${a:=<(b $c)}\"": [],
+      "rm \"${a:+<(b $c)}\"": [],
+      "rm \"${a:?<(b $c)}\"": ["$c ?> rm \"${a:?<(b \"$c\")}\""],
+      "rm \"${a?<(b $c)}\"": ["$c ?> rm \"${a?<(b \"$c\")}\""],
+      // 部分文字列の位置と長さは算術式なので、`<(` は比較になる。
+      "rm \"${a:1<(2 + $b)}\" \"${a:0:1>(2 + $b)}\"": [],
+      "rm ${a:1<(2 + $b)}": ["${a:1<(2 + $b)} ?> rm \"${a:1<(2 + $b)}\""],
+      "rm \"${a/x/<(b $c)}\"": ["$c ?> rm \"${a/x/<(b \"$c\")}\""],
+      // 名前と演算子の途中の行継続。
+      "rm ${a:\\\n-b\\ c}": ["${a:\\\n-b\\ c}"],
+      "rm ${1\\\n2:-<(:)}": ["${1\\\n2:-<(:)}"],
+      "rm ${1\\\n2}": ["${1\\\n2} ?> rm \"${1\\\n2}\""],
+      // 引用すると、複数の引数が結合される。
+      "rm ${a:-\"b c\" \"d e\"}": ["${a:-\"b c\" \"d e\"}"],
+      "rm ${a:-\"b c\"\n$d}": ["${a:-\"b c\"\n$d}"],
+      "rm ${a:-${b:-\"c d\" e}}": ["${a:-${b:-\"c d\" e}}"],
+      "rm ${a:-\"b c\"}": ["${a:-\"b c\"} ?> rm \"${a:-\"b c\"}\""],
+      // 既定値の中の `*` は、引用すると 1 つの引数に結合される。
+      "rm ${a:-$*}": ["${a:-$*} ?> rm \"${a:-$@}\""],
+      "rm ${a-${b[*]}}": ["${a-${b[*]}} ?> rm \"${a-${b[@]}}\""],
+      "rm ${a:=$*}": ["${a:=$*} ?> rm \"${a:=$*}\""],
+      "rm ${a:--v $@}": ["${a:--v $@}"],
+      "rm ${!a*}": ["${!a*} ?> rm \"${!a@}\""],
+      "rm ${a:-b c}": ["${a:-b c} ?> rm \"${a:-b c}\""],
+      "rm ${a\\\nb}": ["${a\\\nb} ?> rm \"${a\\\nb}\""],
+      "rm $a\\\nb": ["$a\\\nb ?> rm \"$a\\\nb\""],
+      "rm ${a\\\n:-b\\ c}": ["${a\\\n:-b\\ c}"],
+      "rm ${a:-b\\$c}": ["${a:-b\\$c} ?> rm \"${a:-b\\$c}\""],
+      // 名前の前の行継続。
+      "rm $\\\na": ["$\\\na ?> rm \"$\\\na\""],
+      "rm $\\\n{a}": ["$\\\n{a} ?> rm \"$\\\n{a}\""],
+      "rm ${\\\na}": ["${\\\na} ?> rm \"${\\\na}\""],
+      "rm ${a:+$@} ${a:+${b:+$@}}": [],
+      "rm $\\\n(b $a)": ["$a ?> rm $\\\n(b \"$a\")"],
+      "rm ${\\\n#a} ${#\\\na} $\\\n? \"$\\\n{a}\"": [],
+      "rm ${a%\\ b}": ["${a%\\ b} ?> rm \"${a%\\ b}\""],
       "[ $a = b ]": ["$a ?> [ \"$a\" = b ]"],
       "[ $a -eq 1 -a $b = c ]": ["$b ?> [ $a -eq 1 -a \"$b\" = c ]"],
     } {
@@ -74,6 +124,15 @@ test "SH001 unquoted-variable" {
     ] {
     assert_eq(check("SH001", source), [], msg=source)
   }
+  check_all(
+    "SH001",
+    {
+      "rm ${1\\\n2:-<(:)}": ["${1\\\n2:-<(:)}"],
+      "rm ${a:-\"b c\" \"d e\"}": ["${a:-\"b c\" \"d e\"}"],
+      "rm \"${a:?<(b $c)}\"": ["$c ?> rm \"${a:?<(b \"$c\")}\""],
+    },
+    dialect=Bats,
+  )
 }
 
 ///|
@@ -191,9 +250,179 @@ test "SH003 unquoted-arguments" {
     "for x in $@; do a; done": ["$@ ?> for x in \"$@\"; do a; done"],
     "$@": ["$@ ?> \"$@\""],
     "a=($@)": ["$@ ?> a=(\"$@\")"],
+    // `"$*"` は 1 つの引数になるため、`"$@"` に置き換える。
+    "a $*": ["$* ?> a \"$@\""],
+    "a x${*}y": ["${*} ?> a x\"${@}\"y"],
+    "a ${*:2}": ["${*:2} ?> a \"${@:2}\""],
+    "a ${*%.*}": ["${*%.*} ?> a \"${@%.*}\""],
+    "for x in $*; do a; done": ["$* ?> for x in \"$@\"; do a; done"],
+    "a=($*)": ["$* ?> a=(\"$@\")"],
+    "$*": ["$* ?> \"$@\""],
+    "a `b \\$*`": ["\\$* ?> a `b \"\\$@\"`"],
+    // 代替値の中の一覧。引用するのは内側だけ。
+    "a ${@:+$@}": ["$@ ?> a ${@:+\"$@\"}"],
+    "a ${1+$*}": ["$* ?> a ${1+\"$@\"}"],
+    "a ${b:+-v ${c:+$@}}": ["$@ ?> a ${b:+-v ${c:+\"$@\"}}"],
+    "a ${b[@]+${b[*]}}": ["${b[*]} ?> a ${b[@]+\"${b[@]}\"}"],
+    "for x in ${@+$@}; do a; done": ["$@ ?> for x in ${@+\"$@\"}; do a; done"],
+    // 名前の前の行継続。
+    "a $\\\n*": ["$\\\n* ?> a \"$\\\n@\""],
+    "a ${\\\n*}": ["${\\\n*} ?> a \"${\\\n@}\""],
+    "a $\\\r\n{\\\r\n*}": ["$\\\r\n{\\\r\n*} ?> a \"$\\\r\n{\\\r\n@}\""],
+    // 全体を引用すると、`'` の意味が変わる。
+    "a ${@:-'b'}": ["${@:-'b'}"],
+    "a ${*:-b\\ c}": ["${*:-b\\ c}"],
+    "a ${*:-<(b)}": ["${*:-<(b)}"],
+    "a ${@:->(b)}": ["${@:->(b)}"],
+    "a ${*:-\"b c\" \"d e\"}": ["${*:-\"b c\" \"d e\"}"],
+    "a ${@:-\"b c\"}": ["${@:-\"b c\"} ?> a \"${@:-\"b c\"}\""],
+    // 既定値の中の一覧も、引用すると 1 つの引数に結合される。
+    "a ${*:-${b[*]}}": ["${*:-${b[*]}} ?> a \"${@:-${b[@]}}\""],
+    "a ${@-${b:-$*}${!c[*]}}": [
+      "${@-${b:-$*}${!c[*]}} ?> a \"${@-${b:-$@}${!c[@]}}\"",
+    ],
+    "a ${*:-${b:+${c[*]:1}}}": [
+      "${*:-${b:+${c[*]:1}}} ?> a \"${@:-${b:+${c[@]:1}}}\"",
+    ],
+    "a ${*:-\"${b[*]}\"}": ["${*:-\"${b[*]}\"} ?> a \"${@:-\"${b[*]}\"}\""],
+    "a ${*:-${#b[*]}}": ["${*:-${#b[*]}} ?> a \"${@:-${#b[*]}}\""],
+    "a ${*:-${b[*]} c}": ["${*:-${b[*]} c}"],
+    "a ${*%\\ b}": ["${*%\\ b} ?> a \"${@%\\ b}\""],
   })
+  let arrays = {
+    "rm ${a[@]}": ["${a[@]} ?> rm \"${a[@]}\""],
+    "rm ${a[*]}": ["${a[*]} ?> rm \"${a[@]}\""],
+    "rm ${a[@]:1:2}": ["${a[@]:1:2} ?> rm \"${a[@]:1:2}\""],
+    "rm ${a[*]/x/*}": ["${a[*]/x/*} ?> rm \"${a[@]/x/*}\""],
+    "rm ${a[@]/'x'/}": ["${a[@]/'x'/}"],
+    "for x in ${a[@]}; do b; done": [
+      "${a[@]} ?> for x in \"${a[@]}\"; do b; done",
+    ],
+    "b=(${a[*]})": ["${a[*]} ?> b=(\"${a[@]}\")"],
+    "${a[@]} b": ["${a[@]} ?> \"${a[@]}\" b"],
+    "rm ${a[\\\n*]}": ["${a[\\\n*]} ?> rm \"${a[\\\n@]}\""],
+    "rm ${a[\\\r\n*\\\r\n]}": [
+      "${a[\\\r\n*\\\r\n]} ?> rm \"${a[\\\r\n@\\\r\n]}\"",
+    ],
+    "rm ${a\\\n[*]}": ["${a\\\n[*]} ?> rm \"${a\\\n[@]}\""],
+    "rm ${a\\\r\n[*]\\\r\n:1}": [
+      "${a\\\r\n[*]\\\r\n:1} ?> rm \"${a\\\r\n[@]\\\r\n:1}\"",
+    ],
+    "rm ${a\\\nb[*]}": ["${a\\\nb[*]} ?> rm \"${a\\\nb[@]}\""],
+    "rm ${\\\na[@]}": ["${\\\na[@]} ?> rm \"${\\\na[@]}\""],
+    "declare -A a=([b]=1); rm ${!\\\na[@]}": [
+      "${!\\\na[@]} ?> declare -A a=([b]=1); rm \"${!\\\na[@]}\"",
+    ],
+    "rm ${a[*]:-<(b)}": ["${a[*]:-<(b)}"],
+    // 連想配列のキー。
+    "declare -A a; a[\"b c\"]=1; rm ${!a[@]}": [
+      "${!a[@]} ?> declare -A a; a[\"b c\"]=1; rm \"${!a[@]}\"",
+    ],
+    "declare -A a=([\"b c\"]=1); rm ${!a[*]}": [
+      "${!a[*]} ?> declare -A a=([\"b c\"]=1); rm \"${!a[@]}\"",
+    ],
+    // 宣言と別の一括代入。
+    "declare -A a\na=([\"b c\"]=1)\nrm ${!a[*]}": [
+      "${!a[*]} ?> declare -A a\na=([\"b c\"]=1)\nrm \"${!a[@]}\"",
+    ],
+    "typeset -A a b; a=([c]=1) b+=([d]=1); rm ${!a[@]} ${!b[@]}": [
+      "${!a[@]} ?> typeset -A a b; a=([c]=1) b+=([d]=1); rm \"${!a[@]}\" ${!b[@]}",
+      "${!b[@]} ?> typeset -A a b; a=([c]=1) b+=([d]=1); rm ${!a[@]} \"${!b[@]}\"",
+    ],
+    "f() { local -A a; a=([b]=1); rm ${!a[@]}; }": [
+      "${!a[@]} ?> f() { local -A a; a=([b]=1); rm \"${!a[@]}\"; }",
+    ],
+    "f() { local -A a=([b]=1); for x in ${!a[@]}; do c; done; }": [
+      "${!a[@]} ?> f() { local -A a=([b]=1); for x in \"${!a[@]}\"; do c; done; }",
+    ],
+  }
+  check_all("SH003", arrays)
+  check_all("SH003", arrays, dialect=Bats)
+  check_all("SH003", { "rm $*": ["$* ?> rm \"$@\""] }, dialect=Posix)
+  check_all("SH003", { "rm $*": ["$* ?> rm \"$@\""] }, dialect=Bats)
+  let continued = ["rm ${a[\\\n*]}", "rm ${a\\\n[*]}", "rm ${#a\\\n[*]}"]
+  check_none("SH001", continued)
+  check_none("SH001", continued, dialect=Bats)
+  check_none(
+    "SH003",
+    ["rm $* $@ ${a[@]} ${a[*]}", "declare -A a; rm ${!a[@]}"],
+    dialect=Zsh,
+  )
   check_none("SH003", [
-    "a \"$@\"", "a ${1+\"$@\"}", "a $* ${#@}", "a='$@'", "[[ $@ ]]", "b=$@", "a ${@:+\"$@\"}",
+    "declare -a a=(b); rm ${!a[@]}", "a=(b); rm ${!a[@]}", "declare -A a; rm \"${!a[@]}\" ${#a[@]} ${!a[@]@Q}",
+  ])
+  let associative = [
+    // 宣言と一括代入の間に、他のコマンドがある。
+    "declare -A a b; a=([c]=1); b=([d]=1); rm ${!b[@]}", "declare -A b; echo c; d; b=([e]=1); rm ${!b[@]}",
+    "declare -A b; while c; do b=([d]=1); done; rm ${!b[@]}", "declare -A b; b=([c]=1); rm ${!b[@]}; unset b",
+    "declare -A b; unset 'b[d]'; b=([e]=1); rm ${!b[@]}", "unset b; declare -A b; b=([d]=1); rm ${!b[@]}",
+    "declare -A b; (unset b); b=([d]=1); rm ${!b[@]}",
+    // `@` か `*` というキーだけを削除する。
+     "declare -A a=([\"b c\"]=1); unset 'a[@]'; rm ${!a[@]}", "declare -A a=([\"b c\"]=1); unset 'a[*]'; rm ${!a[@]}",
+    // 宣言、代入、参照が、別の関数にある。
+     "declare -A a; f() { a=([b]=1); }; f; rm ${!a[@]}", "f() { a=([b]=1); rm ${!a[@]}; }; declare -A a; f",
+    "f() { declare -gA a; a=([b]=1); }; f; rm ${!a[@]}", "f() { local -A a; g; rm ${!a[@]}; }; g() { a=([b]=1); }",
+    "f() { local -A a; g; }; g() { a=([b]=1); rm ${!a[@]}; }",
+    // 条件付きの宣言。
+     "declare -A a && a=([b]=1); rm ${!a[@]}", "if b; then declare -A a; fi; a=([c]=1); rm ${!a[@]}",
+    "(declare -A a; a=([b]=1); rm ${!a[@]})", "b | { declare -A a; a=([c]=1); rm ${!a[@]}; }",
+    // 条件付きの `unset`。
+     "declare -A a; if b; then unset a; fi; a=([c]=1); rm ${!a[@]}", "declare -A a; if b; then unset a; else rm ${!a[@]}; fi",
+    "declare -A a; b && unset a; rm ${!a[@]}", "declare -A a; b && unset a || rm ${!a[@]}",
+    "declare -A a; while b; do unset a; done; rm ${!a[@]}", "declare -A a; for b in $c; do unset a; done; rm ${!a[@]}",
+    "declare -A a; for ((;b;)); do unset a; done; rm ${!a[@]}", "declare -A a; case b in c) unset a ;; esac; rm ${!a[@]}",
+    "declare -A a; case b in c) unset a ;; d) rm ${!a[@]} ;; esac",
+    // 内容がわからないファイルの読み込み。
+     "declare -A a; . \"$b\"; rm ${!a[@]}", "declare -A a; eval \"$b\"; rm ${!a[@]}",
+  ]
+  // 連想配列の宣言が届かない。
+  let indexed = [
+    "(declare -A a); a=(c); rm ${!a[@]}", "declare -A a & a=(c); rm ${!a[@]}", "declare -A a | b; a=(c); rm ${!a[@]}",
+    "declare -A a; unset a; a=(c); rm ${!a[@]}", "declare -A a; a=([b]=1); unset a; a=(c); rm ${!a[@]}",
+    "declare -A a; if b; then unset a; a=(c); rm ${!a[@]}; fi", "declare -A a; { unset a; }; a=(c); rm ${!a[@]}",
+    "declare -A a; unset a; if b; then a=(c); rm ${!a[@]}; fi", "declare -a a; a=(c); rm ${!a[@]}",
+    "declare -A b; a=(c); rm ${!a[@]}", "f() { local -A a; }; f; a=(c); rm ${!a[@]}",
+    "declare -A a; f() { local a=(c); rm ${!a[@]}; }; f", "declare -pA a; a=(c); rm ${!a[@]}",
+  ]
+  for dialect in ([Bash, Bats] : Array[@syntax.Dialect]) {
+    for source in associative {
+      assert_eq(check("SH003", source, dialect~).length(), 1, msg=source)
+    }
+    check_none("SH003", indexed, dialect~)
+  }
+  // 宣言と一括代入の一方だけが、読み込むファイルにある。
+  for
+    source, content in (
+      {
+        ". ./x.sh; a=([b]=1); rm ${!a[@]}": "declare -A a",
+        "declare -A a; . ./x.sh; rm ${!a[@]}": "a=([b]=1)",
+        "# shellcheck source=x.sh\n. \"$b\"; rm ${!a[@]}": "declare -A a",
+        ". ./x.sh; f; rm ${!a[@]}": "f() { declare -gA a; a=([b]=1); }",
+      } : Map[String, String]) {
+    let sources : Map[String, String?] = { "bin/x.sh": Some(content) }
+    let report = run(
+      source,
+      code => code == "SH003",
+      filename="bin/main.sh",
+      sources~,
+    )
+    assert_eq(report.diagnostics.length(), 1, msg=source)
+  }
+  // 引用すると値が変わる場合は、引用した例を勧めない。
+  let messages = ["a ${@:-'b'}", "a ${@:-<(b)}", "a ${@:-\"b\" \"c\"}", "a $@"].map(source => {
+      run(source, code => code == "SH003").diagnostics[0].message
+    },
+  )
+  assert_eq(messages, [
+    "unquoted `${@:-'b'}` splits the arguments again", "unquoted `${@:-<(b)}` splits the arguments again",
+    "unquoted `${@:-\"b\" \"c\"}` splits the arguments again", "unquoted `$@` splits the arguments again; use `\"$@\"`",
+  ])
+  check_none("SH003", [
+    "a \"$*\" \"${a[@]}\" \"${a[*]}\"", "a ${#*} ${#a[@]} ${#a[*]} ${!a[@]}", "a ${a[0]} ${a[i]}",
+    "b=$*", "b=${a[*]}", "[[ $* == ${a[*]} ]]", "case $* in a) ;; esac", "a ${a[@]+\"${a[@]}\"}",
+    // 代替値だけに展開される。
+     "a ${*:+-v} ${@+-v} ${@:\\\n+-v}", "a ${a[@]:+-v} ${a[*]+-v}", "a \"$@\"", "a ${1+\"$@\"}",
+    "a ${#@}", "a='$@'", "[[ $@ ]]", "b=$@", "a ${@:+\"$@\"}",
   ])
 }
 
@@ -750,6 +979,10 @@ test "SH012 masked-exit-status" {
 ///|
 test "SH013 dangerous-rm" {
   check_all("SH013", {
+    "rm -rf $\\\n{a}/*": ["$\\\n{a}/* ?> rm -rf \"${a:?}\"/*"],
+    "rm -rf $\\\na/*": ["$\\\na/* ?> rm -rf \"${\\\na:?}\"/*"],
+  })
+  check_all("SH013", {
     "rm -r \"$a/\"*": ["\"$a/\"* ?> rm -r \"${a:?}/\"*"],
     "rm -fR $a/": ["$a/ ?> rm -fR \"${a:?}\"/"],
     "rm --recursive ${a}/*": ["${a}/* ?> rm --recursive \"${a:?}\"/*"],
@@ -994,6 +1227,9 @@ test "SH016 unused-variable" {
       "export a\\\nb=1; run": [],
       "declare -x a\\\nb=1; run": [],
       "f() { local a\\\nb=1; }; f; echo $ab": ["a\\\nb"],
+      "ab=1; echo $a\\\nb": [],
+      "a=1; b=1; echo $\\\na ${\\\nb}": [],
+      "ab=1; echo ${a\\\nb}": [],
       "x=1; declare -i a\\\nb=0; ab=x; echo $ab": [],
       "x=1; declare -i ab; a\\\nb=x; echo $ab": [],
       "set +a; a=1; run": ["a"],
@@ -1509,6 +1745,7 @@ test "SH013 Zsh shapes" {
       "local -Ua a=(b); @": array,
       "set -A a b c; @": array,
       "typeset -A a; @": associative,
+      "typeset -A a=(b c); @": associative,
       "typeset -A a; a=(b c); @": any_array,
       "a=(b \"\"); @; unset a; typeset -A a": any_array,
       "typeset -A a; a=(b c); a=(d e); @": any_array,

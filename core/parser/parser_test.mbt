@@ -192,10 +192,10 @@ test "deep nesting ends with an error instead of a stack overflow" {
   let depth = 20_000
   for
     open in [
-      "(", "((", "$((", "$(", "`", "\"$(", "${a:-", "\"${a:-", "{ ", "if ", "[[ (",
-      "[[ ! ", "a=(b[", "@(", "$[", "<(", "f() ", "case a in b) ", "a[$(", "! ",
-      "coproc ", "cat <<A $(", "${ ", "while ", "function f ", "$((<<A\na[", "a=($((<<-A\n",
-      "$((`", "<<-A\n<<-A\n$(", "%%then))a[",
+      "(", "((", "$((", "$(", "`", "\"$(", "${a:-", "\"${a:-", "${a:-<(", "{ ", "if ",
+      "[[ (", "[[ ! ", "a=(b[", "@(", "$[", "<(", "f() ", "case a in b) ", "a[$(",
+      "! ", "coproc ", "cat <<A $(", "${ ", "while ", "function f ", "$((<<A\na[",
+      "a=($((<<-A\n", "$((`", "<<-A\n<<-A\n$(", "%%then))a[",
     ] {
     for dialect in [@syntax.Dialect::Bash, Posix] {
       let source = open.repeat(depth)

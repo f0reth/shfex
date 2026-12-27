@@ -7,8 +7,6 @@ import {
 }
 
 // Values
-pub fn assignment_text(@syntax.Token, String) -> String
-
 pub fn dump(String, @parser.Parsed) -> String
 
 // Errors

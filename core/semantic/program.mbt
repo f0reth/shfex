@@ -12,6 +12,8 @@ enum Access {
   Optional
   /// `unset` の対象。値は参照しない。
   Unset
+  /// `unset 'a[k]'` の対象。変数は残る。
+  UnsetElement
   /// 参照かもしれない名前（単一引用符の中の `$x` や、引数に渡した `x` など）。
   Mention
   Write
@@ -51,6 +53,9 @@ pub struct Reference {
   priv pipeline_end : Int32
   /// 同じ関数の中で、これを含む最も内側の `( )`、置換、バックグラウンドのコマンドの範囲。
   priv subshell : (Int32, Int32)?
+  /// 同じ関数の中で、これを含む最も内側の、条件分岐、ループ、`&&` と `||` のコマンドの範囲。
+  /// 範囲の外側では、実行済みとは限らない。
+  priv branch : (Int32, Int32)?
   /// `routine` で宣言済みのローカル変数を必ず指し、外側の同名の変数を指さない。
   priv is_local : Bool
   /// `source` で読み込んだファイルの参照。報告の対象ではない。
@@ -170,18 +175,64 @@ fn Program::reaches(
 }
 
 ///|
+/// 対象のファイルの `start` にある参照。
+fn Program::read_at(self : Program, start : Int32) -> Reference? {
+  self.references
+  .iter()
+  .find_first(reference => {
+    !reference.is_included &&
+    reference.start == start &&
+    reference.access is (Read | Optional)
+  })
+}
+
+///|
+/// 対象のファイルの `start` にある参照で、変数が連想配列かもしれない。
+///
+/// 参照から見える `declare -A` などがあれば、条件分岐や呼び出しの順序を問わず true を返す。
+/// 静的に決まらない書き方がほかにあっても、宣言の効果は残るとみなす。
+pub fn Program::may_be_associative(self : Program, start : Int32) -> Bool {
+  guard self.read_at(start) is Some(read) else { return false }
+  let is_visible = self.visibility()
+  let contains = (range : (Int32, Int32)) => {
+    range.0 <= read.start && read.start < range.1
+  }
+  // 同じ関数の中で、`read` を含まないサブシェルの中にある。
+  let is_isolated = (reference : Reference) => {
+    reference.routine == read.routine &&
+    (
+      (reference.subshell is Some(range) && !contains(range)) ||
+      (reference.pipeline_end != -1 && read.start >= reference.pipeline_end)
+    )
+  }
+  // `read` より前に、必ず実行済みの `unset`。
+  let unsets = self.references.filter(reference => {
+    reference.access is Unset &&
+    reference.name == read.name &&
+    reference.routine == read.routine &&
+    reference.start < read.start &&
+    !is_isolated(reference) &&
+    (
+      reference.branch is None ||
+      (reference.branch is Some(range) && contains(range))
+    )
+  })
+  self.references.any(declaration => {
+    declaration.name == read.name &&
+    declaration.shape is Some(Associative) &&
+    self.reaches(is_visible, declaration, read) &&
+    !is_isolated(declaration) &&
+    !(declaration.routine == read.routine &&
+    unsets.any(unset => declaration.start < unset.start))
+  })
+}
+
+///|
 /// 対象のファイルの `start` にある参照での、変数の型。実行順は追わず、値になりうる代入の型が
 /// すべて同じときだけ確定する。
 pub fn Program::shape(self : Program, start : Int32) -> Shape {
   guard !self.is_opaque &&
-    self.references
-    .iter()
-    .find_first(reference => {
-      !reference.is_included &&
-      reference.start == start &&
-      reference.access is (Read | Optional)
-    })
-    is Some(read) &&
+    self.read_at(start) is Some(read) &&
     // `path` などの型は、代入しても変わらない。
     !self.is_predefined(read.name) else {
     return Unknown
@@ -228,7 +279,7 @@ pub fn Program::is_variable(self : Program, name : String) -> Bool {
   self.references.any(reference => {
     !reference.is_included &&
     reference.name == name &&
-    reference.access is (Read | Optional | Unset)
+    reference.access is (Read | Optional | Unset | UnsetElement)
   })
 }
 
@@ -244,7 +295,7 @@ pub fn Program::unused(
     return []
   }
   let reads = self.index(reference => {
-    reference.access is (Read | Optional | Unset | Mention)
+    reference.access is (Read | Optional | Unset | UnsetElement | Mention)
   })
   let placeholders = self.index(reference => reference.access is Placeholder)
   let is_visible = self.visibility()
@@ -286,7 +337,9 @@ pub fn Program::undefined(self : Program) -> Array[Reference] {
   let definitions = self.index(reference => {
     reference.access is (Write | Placeholder | Declare | Environment)
   })
-  let guards = self.index(reference => reference.access is (Optional | Unset))
+  let guards = self.index(reference => {
+    reference.access is (Optional | Unset | UnsetElement)
+  })
   let is_visible = self.visibility()
   let reported : Set[String] = Set([])
   // 同じ関数の中の参照は、結果も同じになる。

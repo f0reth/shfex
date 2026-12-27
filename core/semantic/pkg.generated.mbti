@@ -28,6 +28,7 @@ pub struct Program {
 }
 pub fn Program::is_variable(Self, String) -> Bool
 pub fn Program::lost(Self) -> Array[Reference]
+pub fn Program::may_be_associative(Self, Int32) -> Bool
 pub fn Program::shape(Self, Int32) -> Shape
 pub fn Program::undefined(Self) -> Array[Reference]
 pub fn Program::unused(Self, Bool) -> Array[Reference]

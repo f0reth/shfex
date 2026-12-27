@@ -16,14 +16,14 @@ fn Lexer::numeric_glob_end(self : Lexer, offset : Int32) -> Int32? {
 }
 
 ///|
-/// `$#name`、`$+name`、`$=name`、`$~name`、`$^name`、`$10` の終わり。
+/// `$#name`、`$+name`、`$=name`、`$~name`、`$^name`、`$10` の終わり。`offset` は `$` の後の位置。
 fn Lexer::zsh_variable_end(self : Lexer, offset : Int32) -> Int32? {
-  let mut name = offset + 1
+  let mut name = offset
   while self.char(name) is ('#' | '+' | '=' | '~' | '^') {
     name += 1
   }
   match self.char(name) {
-    '@' | '*' if name > offset + 1 => Some(name + 1)
+    '@' | '*' if name > offset => Some(name + 1)
     '0'..<='9' => Some(self.digits_end(name))
     char if is_name_start(char) => Some(self.name_end(name))
     _ => None

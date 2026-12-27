@@ -81,9 +81,9 @@ fn Parser::part(self : Parser, token : @syntax.Token) -> Unit {
       }
     }
     ArithmeticOpen =>
-      if !self.arithmetic(3) {
+      if !self.arithmetic(token.end - token.start) {
         // `$((a); (b))` のように、サブシェルで始まるコマンド置換。
-        self.substitution(CommandOpen, self.offset + 2)
+        self.substitution(CommandOpen, token.end - 1)
       }
     ParameterOpen
     | CommandOpen
@@ -290,7 +290,8 @@ fn Parser::arithmetic(self : Parser, open : Int32) -> Bool {
     if !is_closed {
       self.unclosed("`))`", opener)
     }
-    if open == 3 {
+    // `$((` では、間に行継続があれば 3 より長くなる。
+    if open > 2 {
       ignore(self.wrap(checkpoint, ArithmeticExpansion))
     }
   } else {
@@ -443,32 +444,41 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
   let start = self.at(self.offset)
   self.bump(token)
   let opener = self.last_token()
+  self.consume_continuations(self.lexer.continuations_end(self.offset))
   let mut extended = false
   let mut indirect = false
+  // `#` か `!` の後の名前の始まり。
+  let next = self.lexer.continuations_end(self.offset + 1)
   if self.char(self.offset) == '#' {
-    let name = self.lexer.parameter_name_end(self.offset + 1)
-    if name > self.offset + 1 && self.char(name) is ('}' | '[') {
+    let name = self.lexer.parameter_name_end(next)
+    if name > next &&
+      self.char(self.lexer.continuations_end(name)) is ('}' | '[') {
       self.push(ParameterOperator, self.offset + 1)
+      self.consume_continuations(next)
     }
   } else if self.char(self.offset) == '!' {
-    let next = self.char(self.offset + 1)
-    if next is ('0'..<='9') ||
-      self.lexer.name_end(self.offset + 1) > self.offset + 1 {
+    if self.char(next) is ('0'..<='9') || self.lexer.name_end(next) > next {
       self.push(ParameterOperator, self.offset + 1)
+      self.consume_continuations(next)
       extended = true
       indirect = true
     }
   }
   let name = self.lexer.parameter_name_end(self.offset)
   let mut literal_quotes = false
+  let mut literal_process = false
   if name > self.offset {
     self.push(Name, name)
+    self.consume_continuations(self.lexer.continuations_end(name))
     if self.char(self.offset) == '[' {
       self.subscript()
+      self.consume_continuations(self.lexer.continuations_end(self.offset))
       extended = true
     }
     let end = self.lexer.parameter_operator_end(self.offset)
-    let operator = self.lexer.text[self.offset:end]
+    let operator = @syntax.without_continuations(
+      self.lexer.text[self.offset:end],
+    )
     let is_standard = operator
       is (":-"
       | "-"
@@ -483,10 +493,13 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
       | "#"
       | "##")
     if end > self.offset && (indirect || operator != "*") {
+      // 引用符の内側の代替値では、`<(` は通常の文字になる。`:?` と `?` では実行される。
+      let is_value = operator is (":-" | "-" | ":=" | "=" | ":+" | "+")
+      // `${a:1<(2)}` の `<` は、算術式の比較になる。
+      literal_process = (self.quoted && is_value) || operator == ":"
       literal_quotes = self.is_posix() &&
         self.quoted &&
-        is_standard &&
-        !(operator is ("%" | "%%" | "#" | "##"))
+        (is_value || operator is (":?" | "?"))
       extended = extended || !is_standard
       self.push(ParameterOperator, end)
     }
@@ -499,7 +512,12 @@ fn Parser::parameter(self : Parser, token : @syntax.Token) -> Unit {
   if !(self.peek(mode).kind is (RBrace | Eof)) {
     let checkpoint = self.checkpoint()
     while !(self.peek(mode).kind is (RBrace | Eof)) {
-      self.part(self.peek(mode))
+      let token = self.peek(mode)
+      if token.kind is ProcessOpen && literal_process {
+        self.push(Literal, token.end)
+      } else {
+        self.part(token)
+      }
     }
     ignore(self.wrap(checkpoint, Word))
   }

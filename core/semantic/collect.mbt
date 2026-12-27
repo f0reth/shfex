@@ -37,6 +37,7 @@ priv struct Scope {
   routine : Int32
   pipeline_end : Int32
   subshell : (Int32, Int32)?
+  branch : (Int32, Int32)?
 }
 
 ///|
@@ -119,6 +120,7 @@ pub fn analyze(
     routine: GLOBAL,
     pipeline_end: -1,
     subshell: None,
+    branch: None,
   })
   for value in collector.values {
     let (name, collect) = value
@@ -200,9 +202,9 @@ fn Collector::add(
     None
   },
 ) -> Unit {
-  let { routine, pipeline_end, subshell, } = scope
+  let { routine, pipeline_end, subshell, branch, } = scope
   // 文字列の中の参照は、関数を抜けた後に評価されることがある。
-  let is_local = access is (Read | Optional | Unset) &&
+  let is_local = access is (Read | Optional | Unset | UnsetElement) &&
     self.program.routines[routine].declared.contains(name)
   let (start, end) = match self.site {
     Some(site) => (site.start, site.end)
@@ -217,6 +219,7 @@ fn Collector::add(
     routine,
     pipeline_end,
     subshell,
+    branch,
     is_local,
     is_included: self.site is Some(_),
   })
@@ -393,6 +396,21 @@ fn is_background(following : ArrayView[@syntax.Element]) -> Bool {
 }
 
 ///|
+/// 内側のコマンドが、実行されるとは限らない。
+fn has_branches(kind : @syntax.NodeKind) -> Bool {
+  kind
+  is (AndOr
+  | IfClause
+  | WhileClause
+  | UntilClause
+  | ForClause
+  | ArithmeticForClause
+  | RepeatClause
+  | SelectClause
+  | CaseClause)
+}
+
+///|
 fn Collector::children(
   self : Collector,
   node : @syntax.Node,
@@ -402,7 +420,12 @@ fn Collector::children(
   let outer = declared.length()
   for i, child in node.children {
     match child {
-      Node(child) => self.visit(child, scope)
+      Node(child) =>
+        if has_branches(node.kind) {
+          self.visit(child, { ..scope, branch: Some(self.range(child)), })
+        } else {
+          self.visit(child, scope)
+        }
       Token({ kind: Variable, .. } as token) => self.variable(token, scope)
       // `trap 'rm "$tmp"' EXIT` のように、後で評価されることがある。
       Token({ kind: SingleQuoted | AnsiQuoted, .. } as token) =>
@@ -452,7 +475,12 @@ fn Collector::routine(
   // 定義するだけでは、オプションは変わらない。本体で変わるかを調べる。
   let options = program.options
   program.options = { is_lastpipe: false, is_monitor: true, }
-  self.children(node, { routine, pipeline_end: -1, subshell: None, })
+  self.children(node, {
+    routine,
+    pipeline_end: -1,
+    subshell: None,
+    branch: None,
+  })
   routines[routine].enables_lastpipe = program.options.is_lastpipe
   routines[routine].disables_monitor = !program.options.is_monitor
   program.options = options
@@ -489,7 +517,10 @@ fn Collector::variable(
   scope : Scope,
 ) -> Unit {
   // バッククォートの内側では、`\$x` のようにエスケープが残る。
-  let text = token.text(self.source).to_owned().replace_all(old="\\", new="")
+  let text = @syntax.without_continuations(token.text(self.source)).replace_all(
+    old="\\",
+    new="",
+  )
   // Zsh では、`$#x` や `$=x` のように記号が続くことがある。
   let name = text.trim_start(chars="$#+=~^")
   if is_name(name) {
@@ -531,7 +562,7 @@ fn Collector::parameter(
 ) -> Unit {
   let expansion = @ast.ParameterExpansion(node)
   let operator = match expansion.operator() {
-    Some(token) => token.text(self.source)
+    Some(token) => @syntax.without_continuations(token.text(self.source))
     None => ""
   }
   self.children(node, scope)
@@ -540,7 +571,10 @@ fn Collector::parameter(
     self.program.is_opaque = true
   }
   guard expansion.name() is Some({ start, end, .. }) else { return }
-  let name = self.source[start:end].to_owned().replace_all(old="\\", new="")
+  let name = @syntax.without_continuations(self.source[start:end]).replace_all(
+    old="\\",
+    new="",
+  )
   if expansion.prefix() is Some(prefix) &&
     prefix.text(self.source) == "!" &&
     expansion.subscript() is None {
@@ -722,31 +756,35 @@ fn Collector::assignment(
   scope : Scope,
   access : Access,
   is_arithmetic~ : Bool = false,
+  shape? : Shape,
 ) -> Unit {
   self.children(node, scope)
   if is_arithmetic && @ast.Assignment(node).name() is Some({ end, .. }) {
     self.expression(end, node.end, scope, is_variable=false)
   }
-  self.assigned(node, scope, access)
+  self.assigned(node, scope, access, shape?)
 }
 
 ///|
-/// 代入の左辺。
+/// 代入の左辺。`shape` は、`declare -A` などで同時に宣言した型。
 fn Collector::assigned(
   self : Collector,
   node : @syntax.Node,
   scope : Scope,
   access : Access,
+  shape? : Shape,
 ) -> Unit {
   let assignment = @ast.Assignment(node)
   if assignment.name() is Some(name) {
-    let text = @ast.assignment_text(name, self.source)
-    let shape : Shape? = if assignment.subscript() is Some(_) {
+    let text = @syntax.without_continuations(name.text(self.source))
+    let shape = if shape is Some(_) {
+      shape
+    } else if assignment.subscript() is Some(_) {
       None
     } else if assignment.elements() is Some(_) {
       Some(Array)
     } else if assignment.operator() is Some(operator) &&
-      @ast.assignment_text(operator, self.source) == "+=" {
+      @syntax.without_continuations(operator.text(self.source)) == "+=" {
       None
     } else {
       Some(Scalar)
@@ -793,7 +831,7 @@ fn Collector::simple_command(
         if @ast.Assignment(child).name() is Some(name) {
           self.values.push(
             (
-              @ast.assignment_text(name, self.source),
+              @syntax.without_continuations(name.text(self.source)),
               () => {
                 self.expression(name.end, child.end, scope, is_variable=false)
               },
@@ -834,7 +872,9 @@ fn Collector::environment(
   }
   for assignment in command.assignments() {
     if assignment.name() is Some(name) {
-      routine.locals.insert(@ast.assignment_text(name, self.source))
+      routine.locals.insert(
+        @syntax.without_continuations(name.text(self.source)),
+      )
     }
   }
   routines.push(routine)
@@ -951,7 +991,13 @@ fn Collector::command(
       // `-f` は、変数ではなく関数を削除する。
       if !options.any(option => option.0 == 'f') {
         for name in names {
-          ignore(self.operand(name, scope, Unset))
+          // `unset 'a[@]'` も、Bash 5.2 以降の連想配列では、`@` というキーだけを削除する。
+          let access : Access = if name.text.has_suffix("]") {
+            UnsetElement
+          } else {
+            Unset
+          }
+          ignore(self.operand(name, scope, access))
         }
       }
     }
@@ -1123,7 +1169,7 @@ fn Collector::declaration(
     }
     let (name, start, end) = match name {
       Some({ start, end, .. } as token) =>
-        (@ast.assignment_text(token, self.source), start, end)
+        (@syntax.without_continuations(token.text(self.source)), start, end)
       None if is_name(text) => (text, argument.start, argument.end)
       None => {
         // `export "$name=$value"` では、対象が決まらない。
@@ -1162,7 +1208,7 @@ fn Collector::declaration(
       None
     }
     if argument.kind is Assignment {
-      self.assignment(argument, scope, Write, is_arithmetic~)
+      self.assignment(argument, scope, Write, is_arithmetic~, shape?)
     }
     if shape is Some(_) ||
       !(argument.kind is Assignment || keyword is ("export" | "readonly")) {
@@ -1191,7 +1237,12 @@ fn Collector::trap(
     source: action,
     site: Some(self.site.unwrap_or(command)),
   }
-  collector.visit(parsed.root, { routine, pipeline_end: -1, subshell: None, })
+  collector.visit(parsed.root, {
+    routine,
+    pipeline_end: -1,
+    subshell: None,
+    branch: None,
+  })
   program.options = options
 }
 
@@ -1316,7 +1367,7 @@ fn Collector::visit_once(
 ) -> Unit {
   let { program, .. } = self
   let { references, .. } = program
-  let { routine, pipeline_end, subshell, } = scope
+  let { routine, pipeline_end, subshell, branch, } = scope
   let (start, end) = self.range(root)
   let key = {
     path,
@@ -1342,6 +1393,7 @@ fn Collector::visit_once(
         } else {
           subshell
         },
+        branch,
       }
       self.add(scope, access, name, start, end, shape~)
     }

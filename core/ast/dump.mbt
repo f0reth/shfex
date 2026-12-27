@@ -42,7 +42,7 @@ fn Dumper::quote(self : Dumper, text : StringView) -> Unit {
 
 ///|
 fn Dumper::token(self : Dumper, token : @syntax.Token) -> Unit {
-  self.write(token.text(self.source))
+  self.write(@syntax.without_continuations(token.text(self.source)))
 }
 
 ///|
@@ -346,11 +346,11 @@ fn Dumper::word_or_assignment(self : Dumper, node : @syntax.Node) -> Unit {
 fn Dumper::assignment(self : Dumper, assignment : Assignment) -> Unit {
   self.write("(")
   if assignment.operator() is Some(operator) {
-    self.write(assignment_text(operator, self.source))
+    self.write(@syntax.without_continuations(operator.text(self.source)))
   }
   self.write(" ")
   if assignment.name() is Some(name) {
-    self.write(assignment_text(name, self.source))
+    self.write(@syntax.without_continuations(name.text(self.source)))
   }
   if assignment.subscript() is Some(subscript) {
     self.write(self.source[subscript.start:subscript.end])

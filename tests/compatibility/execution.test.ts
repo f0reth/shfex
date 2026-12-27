@@ -160,3 +160,94 @@ test.each(availableShells)("SH009 is fixed to work in %s", (shell) => {
   const { output } = engine.fix('#!/bin/sh\n[ "$1" == one ] && echo yes\n') as { output: string };
   expect(execute(shell, output)).toEqual({ status: 0, stdout: "yes\n", stderr: "", files: [] });
 });
+
+test.runIf(availableShells.includes("bash"))("unsafe fixes keep the boundaries of arguments and elements in bash", () => {
+  const source = 'a=("p  q" "*")\nprintf "<%s>\\n" $* $@ ${a[*]} ${a[@]} ${a[*]:1} ${a[\\\n*]} ${a\\\n[*]}\nab=("p  q" "*"); printf "<%s>\\n" ${a\\\nb[*]}\nfor x in $*; do echo "$x"; done\n';
+  const result = engine.fix(source, { dialect: "bash", unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute("bash", result.output).stdout).toBe(
+    "<one>\n<two words>\n<one>\n<two words>\n<p  q>\n<*>\n<p  q>\n<*>\n<*>\n<p  q>\n<*>\n<p  q>\n<*>\n<p  q>\n<*>\none\ntwo words\n",
+  );
+});
+
+test.runIf(availableShells.includes("bash"))("unsafe fixes keep the boundaries of keys in bash", () => {
+  const source = 'declare -A a\na["two words"]=1\ndeclare -A b=(["p  q"]=1)\ndeclare -A c d\nd=()\nif :; then c=(["r  s"]=1); fi\nf() { declare -gA e; e=(["t  u"]=1); }\nf\ndeclare -A g && g=(["v  w"]=1)\nh=(x y)\nprintf "<%s>\\n" ${!a[@]} ${!b[*]} ${!c[*]} ${!e[*]} ${!g[@]} ${!h[*]}\n';
+  const result = engine.fix(source, { dialect: "bash", unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute("bash", result.output).stdout).toBe("<two words>\n<p  q>\n<r  s>\n<t  u>\n<v  w>\n<0>\n<1>\n");
+});
+
+test.runIf(availableShells.includes("bash"))("unsafe fixes keep process substitutions in default values in bash", () => {
+  const source = "set --\ncat ${*:-<(echo a)} ${x:-<(echo b })} ${1\\\n2:-<(echo c)}\n";
+  const result = engine.fix(source, { dialect: "bash", unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.output).toBe(source);
+  expect(execute("bash", result.output).stdout).toBe("a\nb }\nc\n");
+});
+
+test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes keep the default values in %s", (shell) => {
+  const source = "set --\nprintf '<%s>\\n' ${*:-a\\ b} ${x:\\\n-a\\ b} ${@:-'b'} ${x:-a\\ b} ${x:-~} ${x:-\"a\\ b\"} ${x:-a\\$b}\n";
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect, unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.appliedCount).toBe(1);
+  expect(execute(shell, result.output)).toEqual(execute(shell, source));
+});
+
+test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes keep the boundaries of default values in %s", (shell) => {
+  const source = "set --\nprintf '<%s>\\n' ${*:-\"one two\" \"three four\"} ${x:-\"one two\" \"three four\"}\n";
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect, unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.output).toBe(source);
+  expect(execute(shell, result.output).stdout).toBe("<one two>\n<three four>\n<one two>\n<three four>\n");
+});
+
+test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes keep optional arguments in %s", (shell) => {
+  const source = 'count() { echo "$#"; }\nset --\ncount ${*:+-v} ${@:+-v}\nset -- a b\ncount ${*:+-v} ${@+-v}\n';
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect, unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.output).toBe(source);
+  expect(execute(shell, result.output).stdout).toBe("0\n2\n");
+});
+
+test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes quote expansions with line continuations before the name in %s", (shell) => {
+  const source = "set -- 'one two'\na='p  q'\nprintf '<%s>\\n' ${\\\n*} $\\\n* $\\\n{\\\na} $\\\na ${#\\\na}\n";
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect, unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute(shell, result.output).stdout).toBe("<one two>\n<one two>\n<p  q>\n<p  q>\n<4>\n");
+});
+
+test.runIf(availableShells.includes("bash"))("unsafe fixes quote arrays with a line continuation before the name in bash", () => {
+  const source = "a=('one two')\nprintf '<%s>\\n' ${\\\na[@]}\n";
+  const result = engine.fix(source, { dialect: "bash", unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute("bash", result.output).stdout).toBe("<one two>\n");
+});
+
+test.each(availableShells)("substitutions with a line continuation after the dollar sign work in %s", (shell) => {
+  const source = "if :; then\necho   $\\\n(echo a) $\\\n((1+2)) $\\\n( (echo b); (echo c) ) \"$\\\n(echo d)\"\nfi\n";
+  const result = engine.format(source, { dialect: SHELLS[shell].dialect });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(result.output).not.toBe(source);
+  expect(execute(shell, result.output)).toEqual(execute(shell, source));
+});
+
+test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes quote the arguments in alternative values in %s", (shell) => {
+  const source = 'count() { echo "$#"; }\nx=1\nset --\ncount ${@:+$@} ${x:+$*}\nset -- "a b" c\ncount ${@+-v $@} ${x:+$*}\n';
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect, unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute(shell, result.output).stdout).toBe("0\n5\n");
+});
+
+test.runIf(availableShells.includes("bash"))("unsafe fixes keep the boundaries of elements in default values in bash", () => {
+  const source = "set --\na=('one two' three)\nprintf '<%s>\\n' ${*:-${a[*]}} ${x:-${a[*]}} ${*:-${x-${a[*]}}} ${*:-${!a[*]}}\n";
+  const result = engine.fix(source, { dialect: "bash", unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute("bash", result.output).stdout).toBe("<one two>\n<three>\n<one two>\n<three>\n<one two>\n<three>\n<0>\n<1>\n");
+});
+
+test.each(availableShells.filter((shell) => shell !== "zsh"))("unsafe fixes keep the boundaries of arguments in default values in %s", (shell) => {
+  const source = "set -- 'one two' three\nprintf '<%s>\\n' ${x:-$*} ${x-$@}\n";
+  const result = engine.fix(source, { dialect: SHELLS[shell].dialect, unsafeFixes: true });
+  if (!result.ok) throw new Error("the source is invalid");
+  expect(execute(shell, result.output).stdout).toBe("<one two>\n<three>\n<one two>\n<three>\n");
+});

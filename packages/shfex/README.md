@@ -68,7 +68,7 @@ Files given as arguments are always processed, unless `--force-exclude` is set.
 | --- | --- | --- |
 | [SH001](https://github.com/f0reth/shfex/blob/main/docs/rules/SH001.md) | Unquoted variables that undergo word splitting and globbing | unsafe |
 | [SH002](https://github.com/f0reth/shfex/blob/main/docs/rules/SH002.md) | Unquoted command substitutions | unsafe |
-| [SH003](https://github.com/f0reth/shfex/blob/main/docs/rules/SH003.md) | Unquoted `$@` | unsafe |
+| [SH003](https://github.com/f0reth/shfex/blob/main/docs/rules/SH003.md) | Unquoted `$@`, `$*` and `${array[@]}` | unsafe |
 | [SH004](https://github.com/f0reth/shfex/blob/main/docs/rules/SH004.md) | Backticks instead of `$(...)` | safe |
 | [SH005](https://github.com/f0reth/shfex/blob/main/docs/rules/SH005.md) | `cd` without handling a failure | unsafe |
 | [SH006](https://github.com/f0reth/shfex/blob/main/docs/rules/SH006.md) | `read` without `-r` | unsafe |

@@ -38,6 +38,22 @@ test "the mode decides how the same text is split" {
   ])
   assert_eq(lex("'\"\\\"\\a", Heredoc), [(Literal, "'\"\\\"\\a")])
   assert_eq(lex("a'}", QuotedParameter), [(Literal, "a'"), (RBrace, "}")])
+  assert_eq(lex("a<b<(", Parameter), [(Literal, "a<b"), (ProcessOpen, "<(")])
+  assert_eq(lex(">\\\n(", Parameter), [(ProcessOpen, ">\\\n(")])
+  assert_eq(lex("$\\\n*", DoubleQuote), [(Variable, "$\\\n*")])
+  assert_eq(lex("$\\\na\\\nb", Word), [(Variable, "$\\\na\\\nb")])
+  assert_eq(lex("$\\\n{", DoubleQuote), [(ParameterOpen, "$\\\n{")])
+  assert_eq(lex("$\\\n(", Word), [(CommandOpen, "$\\\n(")])
+  assert_eq(lex("$\\\n(", Word, dialect=Zsh), [(CommandOpen, "$\\\n(")])
+  assert_eq(lex("$\\\n((", Word), [(ArithmeticOpen, "$\\\n((")])
+  assert_eq(lex("$\\\n[", Word), [(LegacyArithmeticOpen, "$\\\n[")])
+  assert_eq(lex("$\\\n{", DoubleQuote, dialect=Zsh), [
+    (Literal, "$"),
+    (LineContinuation, "\\\n"),
+    (Literal, "{"),
+  ])
+  assert_eq(lex("a<(", Parameter, dialect=Posix), [(Literal, "a<(")])
+  assert_eq(lex("a<(", Parameter, dialect=Zsh), [(Literal, "a<(")])
 }
 
 ///|

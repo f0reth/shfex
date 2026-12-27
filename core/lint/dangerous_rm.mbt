@@ -38,8 +38,10 @@ fn dangerous_rm(context : Context, node : @syntax.Node) -> Unit {
         // 全体を引用すると、添字の中の `'` は引用符として働かなくなる。
         [(Parameter(expansion), is_quoted)] if expansion.operator() is None &&
           (is_quoted || !context.text(expansion.0).contains("'")) => {
-          let { start, end, .. } = expansion.0
-          [fix_empty(start, end, context.source[start + 2:end - 1], is_quoted)]
+          let { start, end, children, .. } = expansion.0
+          // `$` と `{` の間には行継続を挟める。
+          let name = context.source[children[0].end():end - 1]
+          [fix_empty(start, end, name, is_quoted)]
         }
         _ => []
       },
@@ -83,12 +85,19 @@ fn Context::is_multiple(
   is_quoted : Bool,
 ) -> Bool? {
   let (name, subscript, start) = match part {
-    Variable(token) => (token.text(self.source)[1:], None, token.start)
+    Variable(token) =>
+      (
+        @syntax.without_continuations(token.text(self.source))[1:],
+        None,
+        token.start,
+      )
     Parameter(expansion) => {
       guard expansion.name() is Some(name) else { return None }
       (
-        name.text(self.source),
-        expansion.subscript().map(subscript => self.text(subscript)),
+        @syntax.without_continuations(name.text(self.source)),
+        expansion
+        .subscript()
+        .map(subscript => @syntax.without_continuations(self.text(subscript))),
         name.start,
       )
     }
@@ -181,7 +190,7 @@ fn Context::can_be_empty(
 ) -> Bool {
   let name = match part {
     Variable(token) => {
-      let text = token.text(self.source)
+      let text = @syntax.without_continuations(token.text(self.source))
       // バッククォートの内側では、`\$dir` のようにエスケープが残る。
       guard text.has_prefix("$") else { return false }
       text[1:]
@@ -194,7 +203,7 @@ fn Context::can_be_empty(
       // ほかにあれば、空の引数が残る。
       if expansion.operator() is Some(operator) &&
         !(self.is_multiple(part, is_quoted) is Some(true)) {
-        match operator.text(self.source) {
+        match @syntax.without_continuations(operator.text(self.source)) {
           // `:` がなければ、設定済みの空の値はそのまま使われる。
           "%" | "%%" | "#" | "##" | "-" | "=" | "?" => ()
           ":-" | ":=" =>
@@ -208,7 +217,7 @@ fn Context::can_be_empty(
           _ => return false
         }
       }
-      name.text(self.source)
+      @syntax.without_continuations(name.text(self.source))
     }
     _ => return false
   }
