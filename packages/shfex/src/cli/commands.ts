@@ -18,6 +18,8 @@ export interface CommonOptions {
 export interface CheckOptions extends CommonOptions {
   fix: boolean;
   unsafeFixes: boolean;
+  /** warning だけでも終了コード 1 を返す。 */
+  errorOnWarnings: boolean;
   json: boolean;
 }
 export interface FormatOptions extends CommonOptions { check: boolean; diff: boolean }
@@ -127,7 +129,7 @@ function lintWithSources(
 }
 
 export async function check(engine: Engine, options: CheckOptions): Promise<number> {
-  const { fix, unsafeFixes, json } = options;
+  const { fix, unsafeFixes, errorOnWarnings, json } = options;
   const isFilter = fix && isStdin(options);
   const report = new Report();
   // 共通のファイルは、多くのスクリプトから読み込まれる。
@@ -178,7 +180,9 @@ export async function check(engine: Engine, options: CheckOptions): Promise<numb
         }
       }
       if (fix && !result.syntaxValid) return 2;
-      return diagnostics.some(({ severity }) => severity !== "info") ? 1 : 0;
+      const isFailure = ({ severity }: Diagnostic) =>
+        severity === "error" || (errorOnWarnings && severity === "warning");
+      return diagnostics.some(isFailure) ? 1 : 0;
     },
   });
 

@@ -42,7 +42,7 @@ const FORMATTED = "#!/bin/sh\nif a; then b; fi\n";
 const BROKEN = "#!/bin/sh\nif a; then\n";
 
 describe("check", () => {
-  test("prints one-based positions and fails on warnings", () => {
+  test("prints one-based positions and fails on errors", () => {
     write({ "a.sh": '#!/bin/sh\n[ "$1" == b ] && echo $1\n' });
     expect(run(["check", "a.sh"])).toEqual({
       status: 1,
@@ -55,16 +55,20 @@ describe("check", () => {
     });
   });
 
-  test.each<[string, string | Uint8Array | null, number]>([
-    ["no diagnostics", CLEAN, 0],
-    ["info only", "#!/bin/sh\na=`date`\n", 0],
-    ["syntax errors", BROKEN, 1],
-    ["an unsupported dialect", "#!/bin/ksh\n", 2],
-    ["invalid UTF-8", new Uint8Array([0x65, 0xff]), 2],
-    ["a missing file", null, 2],
-  ])("exits according to the result: %s", (_name, content, status) => {
+  // 終了コードは、既定と `--error-on-warnings` の順。
+  test.each<[string, string | Uint8Array | null, number, number]>([
+    ["no diagnostics", CLEAN, 0, 0],
+    ["info only", "#!/bin/sh\na=`date`\n", 0, 0],
+    ["warnings", "#!/bin/sh\necho $1\n", 0, 1],
+    ["errors", '#!/bin/sh\n[ "$1" == b ]\n', 1, 1],
+    ["syntax errors", BROKEN, 1, 1],
+    ["an unsupported dialect", "#!/bin/ksh\n", 2, 2],
+    ["invalid UTF-8", new Uint8Array([0x65, 0xff]), 2, 2],
+    ["a missing file", null, 2, 2],
+  ])("exits according to the result: %s", (_name, content, status, strictStatus) => {
     if (content !== null) write({ "a.sh": content });
     expect(run(["check", "a.sh"]).status).toBe(status);
+    expect(run(["check", "--error-on-warnings", "a.sh"]).status).toBe(strictStatus);
   });
 
   test("the remaining files are checked after an error", () => {
@@ -77,12 +81,12 @@ describe("check", () => {
 
   test("--fix applies safe fixes, and --unsafe-fixes the others", () => {
     write({ "a.sh": "#!/bin/sh\necho `date`\n" });
-    expect(run(["check", "--fix", "a.sh"])).toMatchObject({
+    expect(run(["check", "--fix", "--error-on-warnings", "a.sh"])).toMatchObject({
       status: 1,
       stdout: expect.stringMatching(/^a\.sh:2:6: warning SH002 .*\na\.sh: applied 1 fix\n$/),
     });
     expect(read("a.sh")).toBe("#!/bin/sh\necho $(date)\n");
-    expect(run(["check", "--fix", "--unsafe-fixes", "a.sh"]).status).toBe(0);
+    expect(run(["check", "--fix", "--unsafe-fixes", "--error-on-warnings", "a.sh"]).status).toBe(0);
     expect(read("a.sh")).toBe('#!/bin/sh\necho "$(date)"\n');
   });
 
@@ -171,7 +175,7 @@ describe("check", () => {
       "bin/a.sh:4:1: warning SH016 `unused` is never used",
       "",
     ].join("\n");
-    expect(run(["check", "bin"])).toEqual({ status: 1, stdout: expected, stderr: "" });
+    expect(run(["check", "bin"])).toEqual({ status: 0, stdout: expected, stderr: "" });
     expect(run(["check", "a.sh"], { cwd: "bin" }).stdout).toBe(expected.replaceAll("bin/", ""));
     const { files } = JSON.parse(run(["check", "--output-format", "json", "bin/a.sh"]).stdout);
     expect(Object.keys(files[0])).toEqual(["path", "dialect", "syntaxValid", "diagnostics", "appliedCount"]);
@@ -307,7 +311,7 @@ describe("standard input", () => {
 
   test("check --fix writes the diagnostics to standard error", () => {
     expect(run(["check", "--fix", "-"], { input: "#!/bin/sh\necho `date`\n" })).toEqual({
-      status: 1,
+      status: 0,
       stdout: "#!/bin/sh\necho $(date)\n",
       stderr: expect.stringMatching(/^-:2:6: warning SH002 .*\n$/),
     });

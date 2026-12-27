@@ -155,7 +155,7 @@ fn unquoted_arguments(context : Context, node : @syntax.Node) -> Unit {
       }
       context.report(
         "SH003",
-        Error,
+        Warning,
         start,
         end,
         "unquoted `$@` splits the arguments again; use `\"$@\"`",

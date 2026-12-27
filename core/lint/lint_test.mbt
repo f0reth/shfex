@@ -198,6 +198,23 @@ test "SH003 unquoted-arguments" {
 }
 
 ///|
+/// 有効な構文は、事故につながりやすくても warning にする。
+test "severities" {
+  for
+    source, expected in {
+      "a $@": ("SH003", @diagnostic.Severity::Warning),
+      "a ${@:-'b'}": ("SH003", Warning),
+      "rm -r \"$a/\"*": ("SH013", Warning),
+      "$a=1": ("SH021", Error),
+    } {
+    let (code, severity) = expected
+    let diagnostics = run(source, enabled => enabled == code).diagnostics
+    assert_true(diagnostics is [_])
+    assert_true(diagnostics[0].severity == severity)
+  }
+}
+
+///|
 test "SH005 unchecked-cd" {
   check_all("SH005", {
     "cd a\nb": ["cd a ?> cd a || exit\nb"],

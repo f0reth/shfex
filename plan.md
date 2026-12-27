@@ -374,6 +374,7 @@ shfex --version
 shfex check script.sh
 shfex check --fix .
 shfex check --fix --unsafe-fixes .
+shfex check --error-on-warnings .   # warning でも終了コード 1
 shfex check --output-format json .
 shfex check --backend auto .   # auto | js | wasm。format も同様
 shfex check --dialect posix .  # auto | posix | bash。format も同様
@@ -456,11 +457,11 @@ cat script.sh | shfex format --stdin-filename scripts/deploy.sh -
 
 | 終了コード | 意味 |
 | --- | --- |
-| 0 | 成功・問題なし（`--fix` で全件解消した場合を含む） |
-| 1 | warning 以上の Lint 違反が残る、または `format --check` / `--diff` で差分がある（改行コードだけの差分を含む） |
+| 0 | 成功。error の Lint 違反がない（`--fix` で全件解消した場合を含む） |
+| 1 | error の Lint 違反が残る（`--error-on-warnings` では warning も含む）、または `format --check` / `--diff` で差分がある（改行コードだけの差分を含む） |
 | 2 | 設定・探索・入力・実行時のエラー、または構文エラーによる整形・修正の失敗 |
 
-`check` は構文エラーを Lint 違反と同様に扱い、`--fix` なしなら 1。info だけなら診断を表示して 0。複数該当時は大きい方を返す。
+`check` は構文エラーを Lint 違反と同様に扱い、`--fix` なしなら 1。warning と info だけなら診断を表示して 0。warning は有効な書き方への指摘なので（18章）、検出範囲を広げても既存の CI を止めない。CI で warning も許さない場合は `--error-on-warnings` を指定する。複数該当時は大きい方を返す。
 
 ### npm scripts
 
@@ -825,11 +826,17 @@ POSIX sh モードでの扱いは次の表のとおりとする。SH010 の対�
 
 SH001 から SH015 は、変数・スコープ解析が不要な初期のルール。SH016 以降は Phase 6 で追加した。OSS スクリプトでの誤検出を確認して調整する。
 
+重大度は、次の基準で決める。
+
+- error: 構文が壊れているか、対象の方言では意図どおりに動かない書き方。
+- warning: 構文は有効だが、バグや事故につながりやすい書き方。被害の大きさでは error にしない。
+- info: 動作に問題はないが、改善を勧める書き方。
+
 | ID | 名前 | 検出内容 | 重大度 | 自動修正 |
 | --- | --- | --- | --- | --- |
 | SH001 | unquoted-variable | 単語分割や glob 展開が起きる位置の、引用符のない `$var`。`$?` などの特殊変数、コマンド名、`for` の単語、`${dir:+-C "$dir"}` の形は対象外 | warning | unsafe |
 | SH002 | unquoted-command-substitution | 同様の位置の、引用符のない `$(...)` | warning | unsafe |
-| SH003 | unquoted-arguments | 引用符のない `$@` | error | unsafe |
+| SH003 | unquoted-arguments | 引用符のない `$@` | warning | unsafe |
 | SH004 | legacy-backtick | `` `...` `` によるコマンド置換 | info | safe（条件付き） |
 | SH005 | unchecked-cd | 失敗時の処理がない `cd`。errexit が有効と判断できる場合は対象外 | warning | unsafe |
 | SH006 | read-without-r | `-r` のない `read` | warning | unsafe |
@@ -839,7 +846,7 @@ SH001 から SH015 は、変数・スコープ解析が不要な初期のルー�
 | SH010 | posix-bashism | POSIX sh での Bash 固有構文（対象は17章の表） | error | なし |
 | SH011 | redirect-order | `2>&1 >file` の順序のリダイレクト | warning | なし |
 | SH012 | masked-exit-status | `local x=$(cmd)` や `export x=$(cmd)` による終了コードの喪失 | warning | なし |
-| SH013 | dangerous-rm | 変数が空のとき `/` 配下を削除しうる `rm -r "$dir/"*` など | error | unsafe |
+| SH013 | dangerous-rm | 変数が空のとき `/` 配下を削除しうる `rm -r "$dir/"*` など | warning | unsafe |
 | SH014 | crlf-line-ending | CRLF 改行。1 ファイルにつき 1 件 | error | unsafe |
 | SH015 | missing-shebang | shebang がなく、方言の判定手順（17章）の 1〜4 でも決まらない | info | なし |
 | SH016 | unused-variable | どこからも参照されない変数 | warning | なし |

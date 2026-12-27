@@ -24,7 +24,7 @@ fn dangerous_rm(context : Context, node : @syntax.Node) -> Unit {
     }
     context.report(
       "SH013",
-      Error,
+      Warning,
       path.start,
       path.end,
       "this deletes files directly under `/` if the variable is empty",

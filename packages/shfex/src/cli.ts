@@ -17,6 +17,7 @@ Directories are searched recursively. The default path is the current directory;
 Options for check:
   --fix                         Apply safe fixes
   --unsafe-fixes                With --fix, also apply fixes that may change behavior
+  --error-on-warnings           Exit with 1 if warnings remain, not only errors
   --output-format <text|json>   Output format (default: text)
 
 Options for format:
@@ -47,7 +48,13 @@ const COMMON = {
   backend: VALUE,
   help: FLAG,
 } as const;
-const CHECK = { ...COMMON, fix: FLAG, "unsafe-fixes": FLAG, "output-format": VALUE } as const;
+const CHECK = {
+  ...COMMON,
+  fix: FLAG,
+  "unsafe-fixes": FLAG,
+  "error-on-warnings": FLAG,
+  "output-format": VALUE,
+} as const;
 const FORMAT = { ...COMMON, check: FLAG, diff: FLAG } as const;
 
 function choice<const T extends string>(
@@ -89,14 +96,14 @@ async function loadEngine(value = "auto"): Promise<Engine> {
 async function runCheck(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args, options: CHECK, allowPositionals: true });
   if (values.help) return usage();
-  const { fix, "unsafe-fixes": unsafeFixes } = values;
+  const { fix, "unsafe-fixes": unsafeFixes, "error-on-warnings": errorOnWarnings } = values;
   const json = choice("output-format", values["output-format"], ["text", "json"]) === "json";
   const options = commonOptions(values, positionals);
   if (unsafeFixes && !fix) throw new UsageError("--unsafe-fixes requires --fix");
   if (fix && json && options.paths[0] === "-") {
     throw new UsageError("--fix and --output-format json both write to standard output");
   }
-  return check(await loadEngine(values.backend), { ...options, fix, unsafeFixes, json });
+  return check(await loadEngine(values.backend), { ...options, fix, unsafeFixes, errorOnWarnings, json });
 }
 
 async function runFormat(args: string[]): Promise<number> {

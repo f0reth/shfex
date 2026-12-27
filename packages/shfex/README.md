@@ -21,6 +21,7 @@ Requires Node.js 20 or later; nothing else needs to be installed. Until 1.0, rul
 | --- | --- |
 | `check --fix` | Apply safe fixes, which do not change what a working script does |
 | `check --fix --unsafe-fixes` | Also apply fixes that may change behavior, such as quoting variables |
+| `check --error-on-warnings` | Exit with 1 if warnings remain, not only errors |
 | `check --output-format json` | Print the result as JSON |
 | `format --check` | List files that would change, without writing them |
 | `format --diff` | Print the changes, without writing them |
@@ -38,9 +39,11 @@ shfex format --stdin-filename scripts/deploy.sh - < scripts/deploy.sh
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | No problems, or only `info` diagnostics |
-| 1 | Warnings or errors remain, or `format --check` / `--diff` found differences |
+| 0 | No errors. Warnings and `info` diagnostics may remain |
+| 1 | Errors remain, or warnings with `--error-on-warnings`, or `format --check` / `--diff` found differences |
 | 2 | A file could not be read, formatted or fixed, or the configuration or the arguments are invalid |
+
+An error is code that is broken, or does not work in the dialect of the script. A warning is valid code that is likely to cause bugs. To make CI fail on warnings as well, use `--error-on-warnings`.
 
 ### Files
 
