@@ -285,6 +285,17 @@ test.runIf(availableShells.includes("bash"))("declarations hide failures across 
   expect(diagnostics.map(({ code }) => code)).toContain("SH012");
 });
 
+// SH011 は、標準エラーが元の標準出力に残る場合だけ報告する。
+test.each(availableShells)("SH011 matches the final destination of stderr in %s", (shell) => {
+  const moves = shell === "bash" ? ["2>&1 >b 3>&2-", "2>&1 >b <&2-", "2>&1 >b >&2-", "2>&1 >b 2>&2-", "2>&1- >b", "2>&1 >b 3>&2- 2>&3", "2>&1 >b 02>c", "2>&1 >b 2>&02", "02>&01 >b", "2>&1 >&1-2 >b", "2>&1 >b 1>&1-2"] : [];
+  for (const redirects of [...moves, "2>&1 >b", "2>&1 >b 2>&2", "2>&1 >b >&1", "2>&1 >b 2>-", "2>&1 >b 2>&1", "2>&1 >b 2>c", "2>&1 2>c >b", "2>&1 >b 2>&-", "2>&1 >b >c", "2>c 2>&1 >b", ">b 2>&1", ">c 2>&1 >b", "2>&1 >b 2>&1 >c", "2>&1 >b 3>&2 2>&3", "2>&1 >b 3>&1 >&3", "2>&1 >b 3>&2 2>c 2>&3", "2>&1 >b 3>&1 2>&3", "2>&1 >b 2>&- 2>&1"]) {
+    const source = `a() { echo out; echo err >&2; }\na ${redirects}\n`;
+    const isLeft = execute(shell, source).stdout.includes("err");
+    const { diagnostics } = engine.lint(source, { dialect: SHELLS[shell].dialect });
+    expect(diagnostics.some(({ code }) => code === "SH011"), redirects).toBe(isLeft);
+  }
+});
+
 // `${ ...; }` は Bash 5.3 で加わった。
 test.runIf(availableShells.includes("bash") && execute("bash", "echo ${ echo a; }\n").status === 0)("unsafe fixes quote substitutions in the current shell in bash", () => {
   const source = "printf '<%s>\\n' ${ echo \"a  b\"; } x${| REPLY='c  d'; } ${\necho '*' # it's\n}\n";
